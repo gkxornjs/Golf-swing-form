@@ -1,0 +1,154 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://golf-swing-form/contracts/messages/analysis-request.schema.json",
+  "$comment": "status: draft | owner: backend | version: 0.1.0 | 생산자: 백엔드(Spring, 분석 요청 생성 직후 SQS 표준 큐에 발행) | 소비자: AI(Lambda, SQS 트리거) | SQS 메시지 본문(Body) 그대로의 JSON. 메시지 속성(MessageAttributes)은 쓰지 않는다. 표준 큐는 at-least-once 전달이므로 소비자는 같은 analysisId를 두 번 받아도 같은 결과(같은 S3 키 덮어쓰기)가 되도록 처리한다.",
+  "title": "AnalysisRequestMessage",
+  "description": "스윙 분석 요청. 사용자 영상(video)을 기준 스윙 포즈 시퀀스(reference)와 비교하고, 결과를 output 위치에 쓴다.",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "analysisId",
+    "videoId",
+    "video",
+    "referenceSwingId",
+    "reference",
+    "cameraView",
+    "clubType",
+    "requestedAt",
+    "output"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "description": "이 메시지 포맷의 버전(계약 version과 동일한 semver 문자열). 소비자는 major가 다르면 처리하지 않고 실패 처리한다. minor 증가는 선택 필드 추가만 허용.",
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+$",
+      "examples": ["0.1.0"]
+    },
+    "analysisId": {
+      "description": "분석 요청 단위 ID. 결과 JSON에도 그대로 넣어야 한다.",
+      "type": "string",
+      "format": "uuid"
+    },
+    "videoId": {
+      "description": "사용자 업로드 영상 ID",
+      "type": "string",
+      "format": "uuid"
+    },
+    "userId": {
+      "description": "(선택) 영상 소유 사용자 ID. 로그·디버깅용",
+      "type": "string",
+      "format": "uuid"
+    },
+    "video": {
+      "description": "사용자 원본 영상 위치. 키 규칙(잠정): uploads/{userId}/{videoId}.{ext}",
+      "$ref": "#/$defs/s3Object",
+      "properties": {
+        "contentType": {
+          "description": "(선택) 업로드 시 Content-Type",
+          "type": "string",
+          "enum": ["video/mp4", "video/quicktime"]
+        },
+        "sizeBytes": {
+          "description": "(선택) 업로드 확인 시점의 객체 크기",
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "referenceSwingId": {
+      "description": "비교 대상 프로 기준 스윙 ID",
+      "type": "string",
+      "format": "uuid"
+    },
+    "proGolferId": {
+      "description": "(선택) 기준 스윙의 프로 ID. 로그·디버깅용",
+      "type": "string",
+      "format": "uuid"
+    },
+    "reference": {
+      "description": "기준 포즈 시퀀스 파일 위치(포맷은 AI 계약 contracts/pose/). 키 규칙(잠정): references/{proGolferId}/{referenceSwingId}/pose.json",
+      "$ref": "#/$defs/s3Object"
+    },
+    "cameraView": {
+      "description": "촬영 각도. 백엔드가 영상과 기준 스윙의 값이 같음을 검증한 뒤 발행한다. FACE_ON=정면, DOWN_THE_LINE=측면 후방",
+      "type": "string",
+      "enum": ["FACE_ON", "DOWN_THE_LINE"]
+    },
+    "clubType": {
+      "description": "클럽 종류. 영상과 기준 스윙의 값이 같음을 백엔드가 검증한다.",
+      "type": "string",
+      "enum": ["DRIVER", "IRON", "WEDGE"]
+    },
+    "handedness": {
+      "description": "(선택) 타석 방향. 좌타/우타가 다를 때 좌우 반전 판단용. AI가 불필요하다고 하면 제거한다.",
+      "type": "object",
+      "required": ["user", "reference"],
+      "properties": {
+        "user": { "$ref": "#/$defs/handedness" },
+        "reference": { "$ref": "#/$defs/handedness" }
+      },
+      "additionalProperties": false
+    },
+    "output": {
+      "description": "결과 JSON을 쓸 위치. Lambda는 키 규칙을 하드코딩하지 않고 이 값을 사용한다. 키 규칙(잠정): results/{analysisId}/result.json. 실패한 경우에도 같은 위치에 실패 결과(status=FAILED)를 쓴다(결정 001 A안 기준, AI 결과 계약에 반영 요청 중).",
+      "$ref": "#/$defs/s3Object"
+    },
+    "requestedAt": {
+      "description": "백엔드가 분석 요청을 생성한 시각(ISO-8601 UTC)",
+      "type": "string",
+      "format": "date-time",
+      "pattern": "Z$"
+    }
+  },
+  "additionalProperties": true,
+  "$defs": {
+    "s3Object": {
+      "type": "object",
+      "required": ["bucket", "key"],
+      "properties": {
+        "bucket": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 63
+        },
+        "key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        }
+      }
+    },
+    "handedness": {
+      "type": "string",
+      "enum": ["RIGHT", "LEFT"]
+    }
+  },
+  "examples": [
+    {
+      "schemaVersion": "0.1.0",
+      "analysisId": "7e1f2a3b-5c6d-4e7f-8a9b-0c1d2e3f4a5b",
+      "videoId": "3d9a0b1c-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+      "userId": "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d",
+      "video": {
+        "bucket": "golf-swing-form-media",
+        "key": "uploads/9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d/3d9a0b1c-4e5f-4a6b-8c7d-9e0f1a2b3c4d.mp4",
+        "contentType": "video/mp4",
+        "sizeBytes": 18350080
+      },
+      "referenceSwingId": "0b7e8f9a-1c2d-4e3f-8a9b-0c1d2e3f4a5b",
+      "proGolferId": "6f1c2a9e-3b4d-4e8f-9a1b-2c3d4e5f6a7b",
+      "reference": {
+        "bucket": "golf-swing-form-media",
+        "key": "references/6f1c2a9e-3b4d-4e8f-9a1b-2c3d4e5f6a7b/0b7e8f9a-1c2d-4e3f-8a9b-0c1d2e3f4a5b/pose.json"
+      },
+      "cameraView": "FACE_ON",
+      "clubType": "DRIVER",
+      "handedness": { "user": "RIGHT", "reference": "RIGHT" },
+      "output": {
+        "bucket": "golf-swing-form-media",
+        "key": "results/7e1f2a3b-5c6d-4e7f-8a9b-0c1d2e3f4a5b/result.json"
+      },
+      "requestedAt": "2026-12-01T09:31:00Z"
+    }
+  ]
+}
