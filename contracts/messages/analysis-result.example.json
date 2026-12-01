@@ -1,0 +1,744 @@
+{
+  "schemaVersion": "0.1.0",
+  "analysisId": "5b2e7c1a-9d3f-4f6e-8a1b-2c4d6e8f0a12",
+  "videoId": "a8c4e1f2-3b5d-4c7e-9f10-2d3e4f5a6b7c",
+  "referenceSwingId": "c3a9e2f4-5b7d-4e1a-8f20-6d4b1a9c7e35",
+  "proGolferId": "7d1f6b0e-2c4a-4a8e-9a51-3f0c2b6d9e11",
+  "status": "COMPLETED",
+  "cameraView": "FACE_ON",
+  "clubType": "DRIVER",
+  "completedAt": "2026-12-01T10:15:42Z",
+  "processingMs": 11840,
+  "pipeline": {
+    "pipelineVersion": "0.1.0",
+    "mediapipeVersion": "1.2.3",
+    "model": "pose_landmarker_full"
+  },
+  "warnings": [
+    {
+      "code": "HANDEDNESS_ASSUMED",
+      "message": "손잡이 정보가 없어 오른손 골퍼로 가정하고 분석했습니다."
+    }
+  ],
+  "summary": {
+    "overallScore": 72.4,
+    "orientation": {
+      "userHandedness": "RIGHT",
+      "referenceHandedness": "RIGHT",
+      "handednessAssumed": true,
+      "mirrored": false
+    },
+    "poseQuality": {
+      "user": {
+        "detectedFrameRatio": 0.97,
+        "interpolatedRatio": 0.04
+      },
+      "reference": {
+        "detectedFrameRatio": 1.0,
+        "interpolatedRatio": 0.01
+      }
+    },
+    "events": [
+      {
+        "event": "ADDRESS",
+        "userFrame": 32,
+        "userTimeSec": 1.067,
+        "referenceFrame": 20,
+        "referenceTimeSec": 0.667
+      },
+      {
+        "event": "TAKEAWAY_END",
+        "userFrame": 45,
+        "userTimeSec": 1.5,
+        "referenceFrame": 31,
+        "referenceTimeSec": 1.034
+      },
+      {
+        "event": "TOP",
+        "userFrame": 63,
+        "userTimeSec": 2.1,
+        "referenceFrame": 47,
+        "referenceTimeSec": 1.568
+      },
+      {
+        "event": "IMPACT",
+        "userFrame": 72,
+        "userTimeSec": 2.4,
+        "referenceFrame": 55,
+        "referenceTimeSec": 1.835
+      },
+      {
+        "event": "FINISH",
+        "userFrame": 95,
+        "userTimeSec": 3.167,
+        "referenceFrame": 80,
+        "referenceTimeSec": 2.669
+      }
+    ],
+    "phases": [
+      {
+        "phase": "TAKEAWAY",
+        "user": {
+          "startFrame": 32,
+          "endFrame": 45,
+          "durationSec": 0.433
+        },
+        "reference": {
+          "startFrame": 20,
+          "endFrame": 31,
+          "durationSec": 0.367
+        }
+      },
+      {
+        "phase": "BACKSWING",
+        "user": {
+          "startFrame": 45,
+          "endFrame": 63,
+          "durationSec": 0.6
+        },
+        "reference": {
+          "startFrame": 31,
+          "endFrame": 47,
+          "durationSec": 0.534
+        }
+      },
+      {
+        "phase": "DOWNSWING",
+        "user": {
+          "startFrame": 63,
+          "endFrame": 72,
+          "durationSec": 0.3
+        },
+        "reference": {
+          "startFrame": 47,
+          "endFrame": 55,
+          "durationSec": 0.267
+        }
+      },
+      {
+        "phase": "FOLLOW_THROUGH",
+        "user": {
+          "startFrame": 72,
+          "endFrame": 95,
+          "durationSec": 0.767
+        },
+        "reference": {
+          "startFrame": 55,
+          "endFrame": 80,
+          "durationSec": 0.834
+        }
+      }
+    ],
+    "tempo": {
+      "user": {
+        "backswingSec": 1.033,
+        "downswingSec": 0.3,
+        "ratio": 3.44
+      },
+      "reference": {
+        "backswingSec": 0.901,
+        "downswingSec": 0.267,
+        "ratio": 3.37
+      }
+    },
+    "metrics": [
+      {
+        "metricId": "LEAD_ARM_ANGLE",
+        "unit": "DEGREE",
+        "reliability": "MEDIUM",
+        "keyframes": [
+          {
+            "event": "ADDRESS",
+            "user": 168,
+            "reference": 172,
+            "diff": -4
+          },
+          {
+            "event": "TOP",
+            "user": 132,
+            "reference": 168,
+            "diff": -36
+          },
+          {
+            "event": "IMPACT",
+            "user": 165,
+            "reference": 170,
+            "diff": -5
+          },
+          {
+            "event": "FINISH",
+            "user": 95,
+            "reference": 88,
+            "diff": 7
+          }
+        ],
+        "phases": [
+          {
+            "phase": "TAKEAWAY",
+            "meanDiff": -3.1,
+            "meanAbsDiff": 3.6,
+            "maxAbsDiff": 6.2,
+            "maxAbsDiffUserFrame": 44
+          },
+          {
+            "phase": "BACKSWING",
+            "meanDiff": -21.4,
+            "meanAbsDiff": 21.4,
+            "maxAbsDiff": 36.8,
+            "maxAbsDiffUserFrame": 62
+          },
+          {
+            "phase": "DOWNSWING",
+            "meanDiff": -12.7,
+            "meanAbsDiff": 13.9,
+            "maxAbsDiff": 31.5,
+            "maxAbsDiffUserFrame": 64
+          },
+          {
+            "phase": "FOLLOW_THROUGH",
+            "meanDiff": 4.2,
+            "meanAbsDiff": 8.8,
+            "maxAbsDiff": 15.1,
+            "maxAbsDiffUserFrame": 90
+          }
+        ]
+      },
+      {
+        "metricId": "SPINE_SIDE_BEND",
+        "unit": "DEGREE",
+        "reliability": "MEDIUM",
+        "keyframes": [
+          {
+            "event": "ADDRESS",
+            "user": 8,
+            "reference": 9,
+            "diff": -1
+          },
+          {
+            "event": "TOP",
+            "user": 4,
+            "reference": 2,
+            "diff": 2
+          },
+          {
+            "event": "IMPACT",
+            "user": 18,
+            "reference": 24,
+            "diff": -6
+          },
+          {
+            "event": "FINISH",
+            "user": -12,
+            "reference": -15,
+            "diff": 3
+          }
+        ],
+        "phases": [
+          {
+            "phase": "TAKEAWAY",
+            "meanDiff": -0.6,
+            "meanAbsDiff": 1.4,
+            "maxAbsDiff": 2.9,
+            "maxAbsDiffUserFrame": 40
+          },
+          {
+            "phase": "BACKSWING",
+            "meanDiff": 1.8,
+            "meanAbsDiff": 2.3,
+            "maxAbsDiff": 3.5,
+            "maxAbsDiffUserFrame": 60
+          },
+          {
+            "phase": "DOWNSWING",
+            "meanDiff": -3.9,
+            "meanAbsDiff": 4.4,
+            "maxAbsDiff": 6.8,
+            "maxAbsDiffUserFrame": 71
+          },
+          {
+            "phase": "FOLLOW_THROUGH",
+            "meanDiff": 2.1,
+            "meanAbsDiff": 3.7,
+            "maxAbsDiff": 6.0,
+            "maxAbsDiffUserFrame": 84
+          }
+        ]
+      },
+      {
+        "metricId": "SHOULDER_TILT",
+        "unit": "DEGREE",
+        "reliability": "MEDIUM",
+        "keyframes": [
+          {
+            "event": "ADDRESS",
+            "user": -6,
+            "reference": -8,
+            "diff": 2
+          },
+          {
+            "event": "TOP",
+            "user": 22,
+            "reference": 30,
+            "diff": -8
+          },
+          {
+            "event": "IMPACT",
+            "user": -20,
+            "reference": -28,
+            "diff": 8
+          },
+          {
+            "event": "FINISH",
+            "user": -5,
+            "reference": 2,
+            "diff": -7
+          }
+        ],
+        "phases": [
+          {
+            "phase": "TAKEAWAY",
+            "meanDiff": 1.2,
+            "meanAbsDiff": 2.0,
+            "maxAbsDiff": 3.4,
+            "maxAbsDiffUserFrame": 45
+          },
+          {
+            "phase": "BACKSWING",
+            "meanDiff": -5.6,
+            "meanAbsDiff": 6.1,
+            "maxAbsDiff": 9.0,
+            "maxAbsDiffUserFrame": 61
+          },
+          {
+            "phase": "DOWNSWING",
+            "meanDiff": 4.8,
+            "meanAbsDiff": 6.9,
+            "maxAbsDiff": 10.2,
+            "maxAbsDiffUserFrame": 70
+          },
+          {
+            "phase": "FOLLOW_THROUGH",
+            "meanDiff": -3.3,
+            "meanAbsDiff": 5.0,
+            "maxAbsDiff": 8.1,
+            "maxAbsDiffUserFrame": 93
+          }
+        ]
+      },
+      {
+        "metricId": "SHOULDER_TURN_EST",
+        "unit": "DEGREE",
+        "reliability": "LOW",
+        "keyframes": [
+          {
+            "event": "ADDRESS",
+            "user": 0,
+            "reference": 0,
+            "diff": 0
+          },
+          {
+            "event": "TOP",
+            "user": 71,
+            "reference": 84,
+            "diff": -13
+          },
+          {
+            "event": "IMPACT",
+            "user": 18,
+            "reference": 25,
+            "diff": -7
+          },
+          {
+            "event": "FINISH",
+            "user": 80,
+            "reference": 86,
+            "diff": -6
+          }
+        ],
+        "phases": [
+          {
+            "phase": "TAKEAWAY",
+            "meanDiff": -2.0,
+            "meanAbsDiff": 3.1,
+            "maxAbsDiff": 6.5,
+            "maxAbsDiffUserFrame": 45
+          },
+          {
+            "phase": "BACKSWING",
+            "meanDiff": -9.8,
+            "meanAbsDiff": 10.4,
+            "maxAbsDiff": 15.2,
+            "maxAbsDiffUserFrame": 63
+          },
+          {
+            "phase": "DOWNSWING",
+            "meanDiff": -6.1,
+            "meanAbsDiff": 8.0,
+            "maxAbsDiff": 13.0,
+            "maxAbsDiffUserFrame": 66
+          },
+          {
+            "phase": "FOLLOW_THROUGH",
+            "meanDiff": -4.4,
+            "meanAbsDiff": 6.2,
+            "maxAbsDiff": 9.9,
+            "maxAbsDiffUserFrame": 80
+          }
+        ]
+      },
+      {
+        "metricId": "HIP_TURN_EST",
+        "unit": "DEGREE",
+        "reliability": "LOW",
+        "keyframes": [
+          {
+            "event": "ADDRESS",
+            "user": 0,
+            "reference": 0,
+            "diff": 0
+          },
+          {
+            "event": "TOP",
+            "user": 32,
+            "reference": 38,
+            "diff": -6
+          },
+          {
+            "event": "IMPACT",
+            "user": 30,
+            "reference": 41,
+            "diff": -11
+          },
+          {
+            "event": "FINISH",
+            "user": 70,
+            "reference": 75,
+            "diff": -5
+          }
+        ],
+        "phases": [
+          {
+            "phase": "TAKEAWAY",
+            "meanDiff": -1.1,
+            "meanAbsDiff": 2.5,
+            "maxAbsDiff": 4.8,
+            "maxAbsDiffUserFrame": 44
+          },
+          {
+            "phase": "BACKSWING",
+            "meanDiff": -4.9,
+            "meanAbsDiff": 5.6,
+            "maxAbsDiff": 7.3,
+            "maxAbsDiffUserFrame": 63
+          },
+          {
+            "phase": "DOWNSWING",
+            "meanDiff": -8.2,
+            "meanAbsDiff": 8.9,
+            "maxAbsDiff": 12.6,
+            "maxAbsDiffUserFrame": 72
+          },
+          {
+            "phase": "FOLLOW_THROUGH",
+            "meanDiff": -5.0,
+            "meanAbsDiff": 6.6,
+            "maxAbsDiff": 10.4,
+            "maxAbsDiffUserFrame": 78
+          }
+        ]
+      },
+      {
+        "metricId": "LEAD_KNEE_FLEX",
+        "unit": "DEGREE",
+        "reliability": "LOW",
+        "keyframes": [
+          {
+            "event": "ADDRESS",
+            "user": 14,
+            "reference": 16,
+            "diff": -2
+          },
+          {
+            "event": "TOP",
+            "user": 22,
+            "reference": 18,
+            "diff": 4
+          },
+          {
+            "event": "IMPACT",
+            "user": 9,
+            "reference": 6,
+            "diff": 3
+          },
+          {
+            "event": "FINISH",
+            "user": 3,
+            "reference": 2,
+            "diff": 1
+          }
+        ],
+        "phases": [
+          {
+            "phase": "TAKEAWAY",
+            "meanDiff": -1.5,
+            "meanAbsDiff": 2.2,
+            "maxAbsDiff": 3.0,
+            "maxAbsDiffUserFrame": 33
+          },
+          {
+            "phase": "BACKSWING",
+            "meanDiff": 2.6,
+            "meanAbsDiff": 3.4,
+            "maxAbsDiff": 5.1,
+            "maxAbsDiffUserFrame": 58
+          },
+          {
+            "phase": "DOWNSWING",
+            "meanDiff": 2.4,
+            "meanAbsDiff": 3.1,
+            "maxAbsDiff": 4.6,
+            "maxAbsDiffUserFrame": 69
+          },
+          {
+            "phase": "FOLLOW_THROUGH",
+            "meanDiff": 0.8,
+            "meanAbsDiff": 1.9,
+            "maxAbsDiff": 3.2,
+            "maxAbsDiffUserFrame": 74
+          }
+        ]
+      },
+      {
+        "metricId": "TRAIL_KNEE_FLEX",
+        "unit": "DEGREE",
+        "reliability": "LOW",
+        "keyframes": [
+          {
+            "event": "ADDRESS",
+            "user": 15,
+            "reference": 17,
+            "diff": -2
+          },
+          {
+            "event": "TOP",
+            "user": 13,
+            "reference": 16,
+            "diff": -3
+          },
+          {
+            "event": "IMPACT",
+            "user": 25,
+            "reference": 30,
+            "diff": -5
+          },
+          {
+            "event": "FINISH",
+            "user": 40,
+            "reference": 45,
+            "diff": -5
+          }
+        ],
+        "phases": [
+          {
+            "phase": "TAKEAWAY",
+            "meanDiff": -1.8,
+            "meanAbsDiff": 2.0,
+            "maxAbsDiff": 2.6,
+            "maxAbsDiffUserFrame": 40
+          },
+          {
+            "phase": "BACKSWING",
+            "meanDiff": -2.5,
+            "meanAbsDiff": 2.9,
+            "maxAbsDiff": 3.8,
+            "maxAbsDiffUserFrame": 61
+          },
+          {
+            "phase": "DOWNSWING",
+            "meanDiff": -3.6,
+            "meanAbsDiff": 4.1,
+            "maxAbsDiff": 5.7,
+            "maxAbsDiffUserFrame": 70
+          },
+          {
+            "phase": "FOLLOW_THROUGH",
+            "meanDiff": -4.7,
+            "meanAbsDiff": 5.3,
+            "maxAbsDiff": 7.2,
+            "maxAbsDiffUserFrame": 88
+          }
+        ]
+      },
+      {
+        "metricId": "PELVIS_SWAY",
+        "unit": "TORSO_LENGTH",
+        "reliability": "MEDIUM",
+        "keyframes": [
+          {
+            "event": "ADDRESS",
+            "user": 0,
+            "reference": 0,
+            "diff": 0
+          },
+          {
+            "event": "TOP",
+            "user": -0.12,
+            "reference": -0.04,
+            "diff": -0.08
+          },
+          {
+            "event": "IMPACT",
+            "user": -0.02,
+            "reference": 0.18,
+            "diff": -0.2
+          },
+          {
+            "event": "FINISH",
+            "user": 0.32,
+            "reference": 0.35,
+            "diff": -0.03
+          }
+        ],
+        "phases": [
+          {
+            "phase": "TAKEAWAY",
+            "meanDiff": -0.02,
+            "meanAbsDiff": 0.03,
+            "maxAbsDiff": 0.05,
+            "maxAbsDiffUserFrame": 45
+          },
+          {
+            "phase": "BACKSWING",
+            "meanDiff": -0.06,
+            "meanAbsDiff": 0.06,
+            "maxAbsDiff": 0.09,
+            "maxAbsDiffUserFrame": 63
+          },
+          {
+            "phase": "DOWNSWING",
+            "meanDiff": -0.14,
+            "meanAbsDiff": 0.14,
+            "maxAbsDiff": 0.21,
+            "maxAbsDiffUserFrame": 71
+          },
+          {
+            "phase": "FOLLOW_THROUGH",
+            "meanDiff": -0.06,
+            "meanAbsDiff": 0.08,
+            "maxAbsDiff": 0.17,
+            "maxAbsDiffUserFrame": 73
+          }
+        ]
+      },
+      {
+        "metricId": "HEAD_SWAY",
+        "unit": "TORSO_LENGTH",
+        "reliability": "MEDIUM",
+        "keyframes": [
+          {
+            "event": "ADDRESS",
+            "user": 0,
+            "reference": 0,
+            "diff": 0
+          },
+          {
+            "event": "TOP",
+            "user": -0.1,
+            "reference": -0.05,
+            "diff": -0.05
+          },
+          {
+            "event": "IMPACT",
+            "user": -0.04,
+            "reference": -0.08,
+            "diff": 0.04
+          },
+          {
+            "event": "FINISH",
+            "user": 0.35,
+            "reference": 0.3,
+            "diff": 0.05
+          }
+        ],
+        "phases": [
+          {
+            "phase": "TAKEAWAY",
+            "meanDiff": -0.01,
+            "meanAbsDiff": 0.02,
+            "maxAbsDiff": 0.03,
+            "maxAbsDiffUserFrame": 44
+          },
+          {
+            "phase": "BACKSWING",
+            "meanDiff": -0.04,
+            "meanAbsDiff": 0.04,
+            "maxAbsDiff": 0.06,
+            "maxAbsDiffUserFrame": 62
+          },
+          {
+            "phase": "DOWNSWING",
+            "meanDiff": 0.02,
+            "meanAbsDiff": 0.04,
+            "maxAbsDiff": 0.06,
+            "maxAbsDiffUserFrame": 67
+          },
+          {
+            "phase": "FOLLOW_THROUGH",
+            "meanDiff": 0.03,
+            "meanAbsDiff": 0.06,
+            "maxAbsDiff": 0.1,
+            "maxAbsDiffUserFrame": 91
+          }
+        ]
+      }
+    ],
+    "handPath": {
+      "reliability": "MEDIUM",
+      "phases": [
+        {
+          "phase": "TAKEAWAY",
+          "meanDistance": 0.05,
+          "maxDistance": 0.09
+        },
+        {
+          "phase": "BACKSWING",
+          "meanDistance": 0.21,
+          "maxDistance": 0.38
+        },
+        {
+          "phase": "DOWNSWING",
+          "meanDistance": 0.17,
+          "maxDistance": 0.29
+        },
+        {
+          "phase": "FOLLOW_THROUGH",
+          "meanDistance": 0.12,
+          "maxDistance": 0.24
+        }
+      ]
+    },
+    "highlights": [
+      {
+        "metricId": "LEAD_ARM_ANGLE",
+        "event": "TOP",
+        "diff": -36,
+        "unit": "DEGREE",
+        "severity": "MAJOR",
+        "message": "백스윙 탑에서 리드 팔이 프로보다 약 36° 더 굽어 있습니다."
+      },
+      {
+        "metricId": "PELVIS_SWAY",
+        "event": "IMPACT",
+        "diff": -0.2,
+        "unit": "TORSO_LENGTH",
+        "severity": "MINOR",
+        "message": "임팩트에서 골반이 프로보다 타깃 쪽으로 덜 이동했습니다(몸통 길이의 약 20%)."
+      }
+    ]
+  },
+  "detailRef": {
+    "key": "results/5b2e7c1a-9d3f-4f6e-8a1b-2c4d6e8f0a12/detail.json",
+    "sizeBytes": 96512,
+    "contentType": "application/json"
+  }
+}
