@@ -1,7 +1,8 @@
-# AI 분석 파이프라인 설계 (v0.1, 1단계 초안)
+# AI 분석 파이프라인 설계 (v0.2, 1단계 초안)
 
 사용자 스윙 영상 1개와 프로 기준 포즈 시퀀스 1개를 받아, 시간 정렬 후 구간별 관절 각도·위치 차이를 계산해 결과 JSON을 만드는 과정이다.
-관련 계약: [`contracts/pose/pose-sequence.md`](../../contracts/pose/pose-sequence.md), [`contracts/messages/analysis-result.schema.json`](../../contracts/messages/analysis-result.schema.json)
+관련 계약: [`contracts/pose/pose-sequence.md`](../../contracts/pose/pose-sequence.md), [`contracts/messages/analysis-result.schema.json`](../../contracts/messages/analysis-result.schema.json)(성공), [`contracts/messages/analysis-error.schema.json`](../../contracts/messages/analysis-error.schema.json)(실패), 입력은 백엔드 소유 [`contracts/messages/analysis-request.schema.json`](../../contracts/messages/analysis-request.schema.json)
+기준 결정: [`docs/decisions/003-phase1-pm-decisions.md`](../../docs/decisions/003-phase1-pm-decisions.md) (D1 결과 반영 A, D2 `error.json` 분리, D3 15초·200MiB, D5 기타)
 
 ## 0. 전제와 한계 (먼저 읽을 것)
 
@@ -15,9 +16,9 @@
 ## 1. 전체 흐름
 
 ```
-SQS 메시지 수신 (analysisId, video{bucket,key}, reference{bucket,key}, output{bucket,key}, cameraView, clubType, handedness?)
+SQS 메시지 수신 (analysisId, video{bucket,key}, reference{bucket,key}, output{bucket,prefix}, cameraView, clubType, handedness?)
   │
-  ├─ (1) 입력 검증 · S3에서 영상 다운로드(/tmp) · 기준 pose.json 로드(웜 컨테이너 캐시)
+  ├─ (1) 입력 검증(1.1) · HeadObject로 크기 확인 · S3에서 영상 다운로드(/tmp) · 기준 pose.json 로드(웜 컨테이너 캐시)
   ├─ (2) 영상 디코딩 + 프레임 샘플링 (≤30fps)
   ├─ (3) MediaPipe Pose Landmarker (VIDEO 모드) → 33개 랜드마크 중 13개 사용
   ├─ (4) 결측 처리(visibility 임계값) → 짧은 구간 선형 보간 → 스무딩
@@ -26,10 +27,32 @@ SQS 메시지 수신 (analysisId, video{bucket,key}, reference{bucket,key}, outp
   ├─ (7) 특징 추출 (관절 각도·변위, 촬영 각도별 지표 선택)
   ├─ (8) 구간별 DTW 정렬 (이벤트를 앵커로 쓰는 piecewise DTW)
   ├─ (9) 구간별·키프레임별 차이 계산, 템포, 하이라이트
-  └─ (10) 결과 JSON 생성: detail.json → result.json 순서로 저장 (+ 방식 B/C면 통지)
+  └─ (10) 성공: {prefix}detail.json → {prefix}result.json 순서로 저장
+           처리된 실패(어느 단계든): {prefix}error.json 하나만 저장
 ```
 
-기준(프로) 시퀀스는 같은 (2)~(6) 코드를 **오프라인 배치 스크립트**로 1회 돌려 `references/{proGolferId}/{referenceSwingId}/pose.json`으로 저장한다. 기준 시퀀스는 구간 경계를 사람이 확인·수정할 수 있다(`phaseSource: MANUAL`). 런타임에는 기준 영상을 다시 처리하지 않는다.
+### 1.1 입력 검증과 결과 키 (결정 003 D2)
+
+- 핸들러는 `Records[0].body`(배치 크기 1)를 JSON으로 파싱한다. 모르는 필드는 무시한다(tolerant reader).
+- **결과 키는 메시지의 `output.prefix`를 기준으로 만든다.** 키 규칙을 코드에 하드코딩하지 않는다.
+  - 성공: `{prefix}detail.json`, `{prefix}result.json` / 실패: `{prefix}error.json` / 선택: `{prefix}pose.json`
+  - `prefix`는 `results/{analysisId}/`와 정확히 같아야 하고 `/`로 끝나야 한다. `output.bucket`·`video.bucket`·`reference.bucket`은 환경변수 `S3_MEDIA_BUCKET`과 같아야 한다.
+- 검증 순서와 처리:
+
+| 검사 | 실패 시 |
+|---|---|
+| 본문이 JSON이 아니거나 `analysisId`·`output`을 읽을 수 없음, `output.bucket ≠ S3_MEDIA_BUCKET`, `output.prefix ≠ results/{analysisId}/` | 결과를 쓸 위치를 믿을 수 없으므로 **아무것도 쓰지 않고 예외** → SQS 재시도 후 DLQ(알람) → 백엔드 스위퍼가 FAILED |
+| 요청 `schemaVersion` 불일치(1.0 이후는 major 비교, 0.x 동안은 major.minor 비교 — 현재 `0.2.x`만 처리. 0.1→0.2에서 `output` 형식이 바뀌었기 때문), 필수 필드 누락·형식 위반, `video.bucket`/`reference.bucket ≠ S3_MEDIA_BUCKET`, `video.key`가 `uploads/`·`reference.key`가 `references/`로 시작하지 않음 | `error.json` `INVALID_REQUEST` |
+| `HeadObject(video)` 404 | `VIDEO_NOT_FOUND` |
+| `ContentLength > MAX_VIDEO_BYTES`(209,715,200 = 200MiB) — 다운로드하지 않음 | `VIDEO_UNSUPPORTED` (`detail.sizeBytes`) |
+| 기준 `pose.json` 404 / 형식·major 불일치 | `REFERENCE_NOT_FOUND` / `REFERENCE_INVALID` |
+| 요청 `cameraView` ≠ 기준 `cameraView` | `CAMERA_VIEW_MISMATCH` |
+
+- 첫 행을 제외한 검사, 2절(길이·fps)과 4·5절(품질 게이트)의 실패는 모두 `error.json`을 쓰고 **정상 종료**한다(메시지 삭제, 재시도 없음).
+
+### 1.2 기준 시퀀스
+
+기준(프로) 시퀀스는 같은 (2)~(6) 코드를 **오프라인 배치 스크립트**로 1회 돌려 `references/{proGolferId}/{referenceSwingId}/pose.json`으로 저장하고, 나란히 보기용 원본 영상은 같은 폴더의 `source.{ext}`(`mp4`/`mov`)로 올린다(결정 003 D5, 배치 출력은 `contracts/pose/pose-sequence.md` 9절). 기준 시퀀스는 구간 경계를 사람이 확인·수정할 수 있다(`phases.source: MANUAL`). 런타임에는 기준 영상을 다시 처리하지 않는다.
 
 ## 2. 영상 디코딩과 프레임 샘플링
 
@@ -40,7 +63,9 @@ SQS 메시지 수신 (analysisId, video{bucket,key}, reference{bucket,key}, outp
 - 프레임 시간은 `CAP_PROP_POS_MSEC`로 읽어 저장한다(가변 프레임레이트 영상 대비). MediaPipe VIDEO 모드는 단조 증가하는 ms 타임스탬프가 필요하므로 이 값을 그대로 쓰되, 역전되면 `이전값+1`로 보정한다.
 - 해상도: 긴 변이 1280px을 넘으면 1280px로 축소한다. 모델 입력이 256×256이라 정확도 손실은 거의 없고 변환 비용이 준다.
 - 회전 메타데이터: 휴대폰 세로 영상의 회전 정보는 최신 OpenCV(FFmpeg 백엔드)에서 자동 적용된다(`CAP_PROP_ORIENTATION_AUTO`). 결과에 기록하는 `width`/`height`는 **회전 적용 후** 값이다. 2단계에서 iPhone(HEVC, .mov) 세로 영상으로 반드시 확인한다.
-- 길이 제한(제안): 1.5초 미만 `VIDEO_TOO_SHORT`, 15초 초과 `VIDEO_TOO_LONG`. 사용자에게 "스윙 1회만, 앞뒤 여유 1~2초"로 촬영하도록 안내 필요(프론트).
+- **길이 제한(결정 003 D3)**: 디코딩 전에 컨테이너 메타데이터(`CAP_PROP_FRAME_COUNT / CAP_PROP_FPS`, 값이 이상하면 디코딩하며 마지막 타임스탬프)로 길이를 구해 **15초(`MAX_VIDEO_SECONDS`, 기본 15) 초과면 `VIDEO_TOO_LONG`**, 1.5초 미만이면 `VIDEO_TOO_SHORT`로 `error.json`을 쓴다. 메타데이터 길이를 믿을 수 없는 영상은 디코딩 중 15초를 넘는 순간 중단하고 같은 코드로 실패한다(비용 보호). 업로드 시점에는 길이를 검사하지 않으므로(프론트가 업로드 전 안내) Lambda가 최종 방어선이다.
+- **크기 제한**: 200MiB(209,715,200 bytes, `MAX_VIDEO_BYTES`). 백엔드가 presigned PUT 서명에 크기를 넣어 막고, Lambda는 1.1의 `HeadObject`로 한 번 더 확인한다.
+- 허용 형식: `video/mp4`, `video/quicktime`(H.264 또는 HEVC). 사용자에게 "스윙 1회만, 앞뒤 여유 1~2초"로 촬영하도록 안내 필요(프론트).
 - 슬로모션(120/240fps) 영상: 컨테이너 fps가 재생 fps(30)로 기록되는 경우가 있어 실제 시간과 어긋날 수 있다. v0.1은 컨테이너 메타데이터를 그대로 믿고, 템포 값에 경고(`warnings`)만 남긴다.
 
 ## 3. 포즈 추정: MediaPipe Pose Landmarker
@@ -166,17 +191,26 @@ MediaPipe의 left/right는 **사람 기준(해부학적)** 좌우다.
 - **하이라이트**: 신뢰도 LOW 지표를 제외하고, 키프레임 차이를 지표별 기준값(각도 15°, 변위 0.15 몸통 길이 — 2단계에서 조정)으로 나눈 값이 큰 순서로 최대 3개. severity는 기준값의 1배↑ `MINOR`, 2배↑ `MAJOR`.
 - **유사도 점수(overallScore, 0~100)**: 정렬된 특징 벡터 평균 거리 d에 대해 `100·exp(−d/d₀)`. d₀는 2단계에서 프로 영상끼리·본인 영상끼리 비교해 보정한다. **절대적인 실력 지표가 아니라 같은 기준 대비 상대 비교용**임을 결과 화면에 명시해야 한다.
 
-## 9. 결과 생성과 저장
+## 9. 결과 생성과 저장 (결정 003 D1·D2)
 
-- 결과는 **요약(`result.json`, 수 KB)** 과 **상세(`detail.json`, 프레임별 데이터, 수십~수백 KB)** 로 나눈다. 형식은 `contracts/messages/analysis-result.schema.json`.
-- 저장 위치: 메시지의 `output.key`(= `results/{analysisId}/result.json`)와 같은 폴더. 저장 순서: `detail.json` → `result.json`. **result.json을 마지막에 써서 "완료 표시" 역할**을 하게 한다(방식 A에서 S3 이벤트를 result.json에만 걸면 됨).
-- 같은 analysisId로 다시 실행돼도(SQS 중복 전달) 같은 키를 덮어쓰므로 멱등이다.
-- 실패 시에도 `status: FAILED` result.json을 쓴다(detail.json 없음). 재시도 가능한 오류는 마지막 시도에서만 FAILED를 쓴다(요청 문서 참고).
-- 디버깅용으로 사용자 포즈 시퀀스를 `results/{analysisId}/pose.json`(기준 시퀀스와 같은 형식)으로 저장하는 것을 제안한다. 재분석(알고리즘 개선 후 영상 재처리 없이 비교만 다시)에 쓸 수 있다. 크기 약 50~150KB.
+- 형식: 성공은 `contracts/messages/analysis-result.schema.json`(요약 `result.json` 수 KB + 상세 `detail.json` 수십~수백 KB), 실패는 `contracts/messages/analysis-error.schema.json`(`error.json`, 1KB 미만).
+- 위치: 모든 키는 메시지의 `output.prefix`(= `results/{analysisId}/`) 아래다(1.1). 버킷은 `output.bucket`. 모든 PUT에 `ContentType: application/json`.
+- **저장 순서**
+  - 성공: `detail.json` → `result.json`(**항상 마지막**). `result.json` 생성이 S3 이벤트(`ObjectCreated`, suffix `result.json`) → 결과 큐 → 백엔드 COMPLETED 반영의 신호다. 백엔드가 이벤트를 받았을 때 `detail.json`은 이미 있다.
+  - 처리된 실패: `error.json` **하나만** 쓴다. `result.json`·`detail.json`은 쓰지 않는다. `error.json` 생성이 FAILED 반영의 신호다.
+  - 선택 `pose.json`(사용자 시퀀스, 디버깅·재분석용)은 성공 시 `detail.json`보다 먼저 쓴다. 크기 약 50~250KB.
+- **처리 상태 알림은 쓰지 않는다**(결정 003 D5). `PROCESSING`은 "백엔드가 분석 요청을 발행함"이라는 뜻이고 Lambda는 시작을 알리지 않는다. 결과 파일은 종료 상태(성공 또는 실패)만 나타낸다.
+- **실패의 두 종류**
+  - 처리된 실패(영상·포즈·기준 문제 등 재시도해도 같은 결과): `error.json`을 쓰고 정상 종료 → 메시지 삭제.
+  - 일시 오류(S3 5xx, 스로틀 등): 예외를 던져 SQS 재시도(최대 `maxReceiveCount`=3)에 맡긴다. 단, **마지막 시도**(`ApproximateReceiveCount ≥ MAX_RECEIVE_COUNT`)이면 `error.json`(`INTERNAL_ERROR`, `retryable: true`)을 쓴 뒤 **예외를 다시 던진다**. 사용자는 스위퍼를 기다리지 않고 바로 실패를 보고, 메시지는 여전히 DLQ로 가 알람이 울린다. `MAX_RECEIVE_COUNT`가 설정되지 않았으면 이 동작을 하지 않는다(스위퍼에 맡김).
+  - 남은 실행 시간(`context.get_remaining_time_in_millis()`)이 10초 미만이 되면 처리를 멈추고 `PROCESSING_TIMEOUT`(`retryable: true`) `error.json`을 쓴다.
+  - 처리하지 못한 실패(메모리 초과, 하드 타임아웃, 크래시): 파일이 안 써진 채 재시도 후 DLQ로 간다. 백엔드 타임아웃 스위퍼가 FAILED로 바꾼다.
+- **멱등**: 같은 `analysisId`로 다시 실행되면(SQS 중복 전달) 같은 키를 덮어쓴다. Lambda는 `results/*`를 읽거나 지울 권한이 없으므로 이전 시도의 파일을 확인·삭제하지 않는다. 드물게(일시 오류 마지막 시도와 중복 전달이 겹칠 때) `error.json`과 `result.json`이 둘 다 생길 수 있다 → 백엔드 처리 규칙 요청(`docs/agents/requests/ai-requests.md`).
+- 로그: 단계별 1줄 JSON(`analysisId`, `stage`, `elapsedMs`, 실패 시 `errorCode`). 프레임별 로그·좌표 배열은 남기지 않는다.
 
 ## 10. 예상 처리 시간과 Lambda 설정 추정
 
-> 아래는 **실측이 아닌 추정**이다. 2단계 로컬 CLI에서 프레임당 시간을 측정하고, 4단계에서 Lambda 메모리별(1769/2048/3008MB)로 다시 잰다.
+> 아래는 **실측이 아닌 추정**이다. 2단계 로컬 CLI에서 프레임당 시간을 측정하고, 4단계에서 Lambda 메모리별(2048/3008MB)로 다시 잰다.
 
 Lambda는 메모리에 비례해 CPU를 받는다(1,769MB ≈ 1 vCPU). MediaPipe CPU 추론(XNNPACK)은 코어 1~2개에서 잘 동작한다.
 
@@ -192,9 +226,21 @@ Lambda는 메모리에 비례해 CPU를 받는다(1,769MB ≈ 1 vCPU). MediaPipe
 | **웜 실행 합계** | **약 7~15초** | |
 | 콜드 스타트 추가분 | +3~8초 | 이미지 약 1GB(압축 후 300~400MB), 라이브러리 import + 모델 로드 |
 
-- 15초(최대 허용) 영상은 웜 기준 약 20~40초.
-- 메모리 사용량 추정: 프레임을 한 장씩 처리하고 좌표만 보관하면 피크 400~700MB. 2048MB는 메모리보다 **CPU 확보 목적**이다.
-- 권장값: 메모리 2048MB, 타임아웃 120초, ephemeral storage 기본 512MB, 아키텍처 x86_64. 상세 요청은 `docs/agents/requests/ai-requests.md`.
+- 15초(최대 허용) 영상: 30fps로 샘플링하므로 원본이 60fps여도 **최대 약 450프레임**을 추론한다(디코딩은 원본 프레임 전부). 웜 기준 약 20~40초, 3008MB(≈1.7 vCPU)에서는 그보다 짧을 것으로 본다.
+- 메모리 사용량 추정: 프레임을 한 장씩 처리하고 좌표만 보관하면 피크 400~700MB. 메모리 설정은 메모리보다 **CPU 확보 목적**이다.
+- `/tmp` 사용량: 영상 1개(≤200MiB) + 기준 pose.json 캐시(수백 KB). 영상은 처리 후 지운다(웜 컨테이너 누적 방지).
+
+### Lambda 설정 (결정 003 D5)
+
+| 항목 | 시작값 | 비고 |
+|---|---|---|
+| 메모리 | **3008MB** | 클라우드 안. AI 추정(2048MB)보다 여유 있는 쪽으로 시작 |
+| 타임아웃 | **300초** | 15초 영상 추정치(콜드 포함 50초 이하)의 6배 이상 여유. 가시성 타임아웃은 클라우드가 6배(1800초)로 맞춤 |
+| `/tmp` | **1024MB** | 200MiB 영상 + 중간 파일 |
+| 아키텍처 | x86_64 | arm64는 MediaPipe 동작 검증 후 재검토 |
+
+- **위 값은 시작값이며, 2단계(로컬 CLI)에서 프레임당 시간을 재고 4단계에서 Lambda 메모리 2048/3008MB로 실측한 뒤 조정한다.** 측정 대상: 15초 영상 1080p 30fps / 1080p 60fps / (가능하면) 4K 60fps의 처리 시간과 최대 메모리(`Max Memory Used`). 결과는 `docs/agents/requests/ai-requests.md`에 기록해 클라우드에 전달한다.
+- 비용 감각: 3008MB × 30~50초 ≈ 90~150 GB-초/건. 1인 사용량으로는 Lambda 상시 무료 한도에 닿지 않는다.
 
 ## 11. 이미지·의존성 메모 (2단계 구현 시)
 
@@ -202,6 +248,9 @@ Lambda는 메모리에 비례해 CPU를 받는다(1,769MB ≈ 1 vCPU). MediaPipe
 - `mediapipe`는 의존성으로 `opencv-contrib-python`(GUI 포함, libGL 필요)과 `matplotlib`, `sounddevice`를 끌어온다. `mediapipe.tasks.python.vision` import 시 `cv2`와 `matplotlib`이 실제로 import된다(drawing_utils). → `pip install --no-deps mediapipe` 후 `absl-py`, `flatbuffers`, `numpy`, `matplotlib`, `opencv-python-headless`를 명시 설치해 libGL 의존과 중복 OpenCV를 피한다. 2단계에서 import 동작을 확인한다.
 - SciPy 미사용(Savitzky-Golay·DTW는 numpy 구현).
 - 버전 고정: `mediapipe==1.2.3`(2026-11 기준 최신, 확인 후 고정), 모델 파일 URL도 `latest`가 아닌 버전 경로로 고정.
+- 이미지 크기: 압축 해제 약 1.0~1.3GB(목표 1.5GB 이하), ECR 저장(압축) 약 350~450MB 추정. `opencv-python-headless`, 빌드 도구 제외, 멀티 스테이지 빌드.
+- **ECR은 최근 이미지 1~2개만 보관하는 것을 전제로 한다**(결정 003 D5, 프리티어 500MB). 이미지가 커져 2개가 500MB를 넘으면 클라우드에 알리고 1개 보관 또는 크기 축소를 택한다.
+- 환경변수: `S3_MEDIA_BUCKET`, `MAX_VIDEO_BYTES`(209715200), `MAX_VIDEO_SECONDS`(15), `MAX_RECEIVE_COUNT`(3, 클라우드에 추가 요청), `LOG_LEVEL`. 모델 경로는 이미지 내부 고정.
 
 ## 12. 열린 문제 (2단계에서 검증)
 
@@ -209,3 +258,10 @@ Lambda는 메모리에 비례해 CPU를 받는다(1,769MB ≈ 1 vCPU). MediaPipe
 2. FACE_ON 회전 추정치(`*_TURN_EST`)가 쓸 만한지 — 아니면 v0.2에서 제거.
 3. `overallScore` 보정 상수 d₀와 하이라이트 기준값.
 4. 같은 사람이 같은 스윙을 두 번 찍었을 때 지표 차이(측정 노이즈 바닥)를 재서, 그보다 작은 차이는 "차이 없음"으로 표시하는 기준 마련.
+
+## 변경 이력
+
+| 버전 | 날짜 | 내용 |
+|---|---|---|
+| 0.1 | 2026-12-01 | 초안 |
+| 0.2 | 2026-12-21 | 결정 003 반영: 입력 `output{bucket,prefix}` 기준 키 생성(1.1), 실패는 `error.json` 분리·저장 순서 명시(9절), 영상 상한 15초·200MiB(2절), 처리 상태 알림 미사용, Lambda 시작 설정 3008MB/300초//tmp 1024MB와 실측 후 조정(10절), ECR 1~2개 보관 전제·기준 영상 키 `source.{ext}`(11절·1절) |

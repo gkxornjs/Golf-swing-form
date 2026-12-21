@@ -1,0 +1,129 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://golf-swing-form/contracts/messages/analysis-error.schema.json",
+  "$comment": "status: draft | owner: ai | version: 0.2.0 | 처리된 실패 결과(error.json). 키 = 요청 메시지 output.prefix + 'error.json' (= results/{analysisId}/error.json). Lambda는 실패 시 이 파일 하나만 쓰고 result.json·detail.json은 쓰지 않는다. 이 파일의 생성이 실패 이벤트다(S3 ObjectCreated → golf-analysis-result-events). 결정 003 D2로 analysis-result 0.1.0의 status=FAILED + error 형식에서 분리됨. 처리하지 못한 실패(크래시·타임아웃)는 이 파일이 생기지 않고 백엔드 타임아웃 스위퍼가 FAILED 처리한다. 근거: ai/docs/pipeline.md 9절 | 변경 이력: 0.2.0(2026-12-21) 신규(analysis-result 0.1.0의 실패 형식을 분리, 에러 코드 14개 유지).",
+  "title": "AnalysisError",
+  "description": "스윙 분석 실패 결과. 백엔드는 errorCode·message·retryable을 그대로 DB(failure_code, failure_message)와 화면에 반영한다.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "analysisId",
+    "status",
+    "errorCode",
+    "message",
+    "retryable",
+    "occurredAt"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+$",
+      "description": "이 스키마의 버전(semver 문자열). 현재 0.2.0. 소비자는 1.0 이후 major가, 0.x 동안은 major.minor가 다르면 반영하지 않는다(analysis-request와 같은 규칙). analysis-result와 analysis-error는 같은 버전 줄을 쓴다"
+    },
+    "analysisId": {
+      "$ref": "#/$defs/uuid",
+      "description": "요청 메시지의 analysisId. 키 경로의 analysisId와 같다"
+    },
+    "status": {
+      "type": "string",
+      "const": "FAILED"
+    },
+    "errorCode": {
+      "$ref": "#/$defs/errorCode"
+    },
+    "message": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 500,
+      "description": "사용자에게 그대로 보여줄 수 있는 한국어 문장(스택트레이스·내부 경로 금지). 백엔드 failure_message(varchar 500)에 맞춰 500자 이내"
+    },
+    "retryable": {
+      "type": "boolean",
+      "description": "같은 영상으로 다시 분석을 요청하면 성공할 가능성이 있는지. true면 '다시 분석', false면 '다시 촬영·업로드' 안내"
+    },
+    "occurredAt": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "Z$",
+      "description": "실패를 확정한 시각, ISO-8601 UTC"
+    },
+    "videoId": {
+      "$ref": "#/$defs/uuid",
+      "description": "(선택) 요청 메시지 값 echo. 메시지가 스키마 위반(INVALID_REQUEST)이면 없을 수 있다"
+    },
+    "referenceSwingId": {
+      "$ref": "#/$defs/uuid",
+      "description": "(선택) 요청 메시지 값 echo"
+    },
+    "attempt": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "(선택) 이 실패를 기록한 시도 번호(SQS ApproximateReceiveCount). 디버깅용"
+    },
+    "processingMs": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "(선택) 실패까지 걸린 핸들러 내부 처리 시간"
+    },
+    "pipeline": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "pipelineVersion"
+      ],
+      "properties": {
+        "pipelineVersion": {
+          "type": "string"
+        },
+        "mediapipeVersion": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        }
+      },
+      "description": "(선택) 실패 시점의 파이프라인 버전"
+    },
+    "detail": {
+      "type": "object",
+      "description": "(선택) 개발자용 진단 정보. 사용자에게 보여주지 않는다. 키는 자유(예: durationSec, maxDurationSec, sizeBytes, detectedFrameRatio). 스택트레이스·자격 증명은 넣지 않는다",
+      "additionalProperties": {
+        "type": [
+          "string",
+          "number",
+          "integer",
+          "boolean",
+          "null"
+        ]
+      }
+    }
+  },
+  "$defs": {
+    "uuid": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "errorCode": {
+      "type": "string",
+      "description": "INVALID_REQUEST: 메시지 스키마 위반, schemaVersion major 불일치, 버킷이 S3_MEDIA_BUCKET과 다름, video.key가 uploads/·reference.key가 references/로 시작하지 않음 (retryable=false) / VIDEO_NOT_FOUND: S3에 영상 없음 (false) / VIDEO_DECODE_FAILED: 코덱·파일 손상 (false) / VIDEO_UNSUPPORTED: fps<24, 지원하지 않는 형식, 크기 200MiB(MAX_VIDEO_BYTES) 초과 (false) / VIDEO_TOO_SHORT: 1.5초 미만 (false) / VIDEO_TOO_LONG: 15초(MAX_VIDEO_SECONDS) 초과 (false) / POSE_NOT_DETECTED: 사람 검출 프레임 <60% (false) / LOW_POSE_QUALITY: 핵심 관절 결측 과다 (false) / SWING_NOT_DETECTED: 구간 분할 실패 (false) / REFERENCE_NOT_FOUND: 기준 pose.json 없음 (false) / REFERENCE_INVALID: 기준 pose.json 형식·버전 불일치 (false) / CAMERA_VIEW_MISMATCH: 요청과 기준의 cameraView 다름 (false) / PROCESSING_TIMEOUT: 남은 실행 시간 부족으로 중단 (true) / INTERNAL_ERROR: 일시 오류가 마지막 시도까지 해결되지 않음 등 그 외 (true). 괄호는 기본 retryable 값",
+      "enum": [
+        "INVALID_REQUEST",
+        "VIDEO_NOT_FOUND",
+        "VIDEO_DECODE_FAILED",
+        "VIDEO_UNSUPPORTED",
+        "VIDEO_TOO_SHORT",
+        "VIDEO_TOO_LONG",
+        "POSE_NOT_DETECTED",
+        "LOW_POSE_QUALITY",
+        "SWING_NOT_DETECTED",
+        "REFERENCE_NOT_FOUND",
+        "REFERENCE_INVALID",
+        "CAMERA_VIEW_MISMATCH",
+        "PROCESSING_TIMEOUT",
+        "INTERNAL_ERROR"
+      ]
+    }
+  }
+}

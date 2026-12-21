@@ -1,7 +1,7 @@
 ```
 status: draft
 owner: ai
-version: 0.1.0
+version: 0.2.0
 ```
 
 # 포즈 시퀀스 포맷 (`pose.json`)
@@ -11,9 +11,10 @@ version: 0.1.0
 | 용도 | S3 키 | 작성 | 읽기 |
 |---|---|---|---|
 | 프로 기준 시퀀스 | `references/{proGolferId}/{referenceSwingId}/pose.json` | AI 배치 스크립트(프로 추가 시 1회) | 분석 Lambda |
-| 사용자 시퀀스(제안, 선택) | `results/{analysisId}/pose.json` | 분석 Lambda | 재분석·디버깅 (백엔드는 읽지 않아도 됨) |
+| 프로 기준 영상 (이 포맷 아님, 참고) | `references/{proGolferId}/{referenceSwingId}/source.{ext}` (`{ext}` ∈ `mp4`, `mov`) | AI 배치 스크립트가 pose.json과 함께 업로드 | 백엔드(나란히 보기용 presigned GET), 재추출 |
+| 사용자 시퀀스(선택) | 요청 메시지 `output.prefix` + `pose.json` (= `results/{analysisId}/pose.json`) | 분석 Lambda | 재분석·디버깅 (백엔드는 읽지 않아도 됨) |
 
-S3 버킷·키 규칙의 최종 소유는 클라우드 영역(`contracts/storage/s3-keys.md`)이며, 위 키는 그 초안과 같은 것을 가정한다.
+S3 버킷·키 규칙의 최종 소유는 클라우드 영역(`contracts/storage/s3-keys.md`)이며, 위 키는 그 문서와 결정 003 D5(기준 영상 키 `source.{ext}` 통일)를 따른다.
 처리 과정의 근거는 [`ai/docs/pipeline.md`](../../ai/docs/pipeline.md)를 본다.
 
 백엔드가 알아야 하는 것은 **키 위치뿐**이다. 내용은 AI 영역 내부에서만 해석한다. 단, 백엔드의 `ReferenceSwing` 메타데이터(`cameraView`, `clubType`, `handedness`)는 이 파일의 값과 일치해야 한다.
@@ -97,7 +98,7 @@ MediaPipe Pose Landmarker의 33개 랜드마크 중 13개만 사용한다. 파�
 
 | 필드 | 타입 | 필수 | 설명 |
 |---|---|---|---|
-| `schemaVersion` | string | O | 이 포맷의 버전. 현재 `"0.1.0"` |
+| `schemaVersion` | string | O | 이 포맷의 버전. 현재 `"0.2.0"` |
 | `kind` | `REFERENCE` \| `USER` | O | |
 | `proGolferId` | UUID | REFERENCE일 때 O | |
 | `referenceSwingId` | UUID | REFERENCE일 때 O | |
@@ -106,9 +107,10 @@ MediaPipe Pose Landmarker의 33개 랜드마크 중 13개만 사용한다. 파�
 | `clubType` | `DRIVER` \| `IRON` \| `WEDGE` | O | |
 | `handedness` | `RIGHT` \| `LEFT` | O | 골퍼 손잡이. 사용자 시퀀스는 요청에 값이 없으면 `RIGHT` |
 | `createdAt` | ISO-8601 UTC | O | |
-| `source` | object | X | 기준 시퀀스의 원본 영상 출처 메모 (`description`, `url`). 원본 프로 영상 자체는 서비스에 저장·노출하지 않는다 |
+| `source` | object | X | 기준 시퀀스의 원본 영상 출처 메모 (`description`, `url`). 사람이 읽는 메모용 |
+| `sourceVideo` | object | X | (0.2.0 추가, REFERENCE 전용) 같은 폴더에 업로드한 기준 영상: `key`(`references/{proGolferId}/{referenceSwingId}/source.{ext}`), `contentType`(`video/mp4` \| `video/quicktime`). 영상을 올리지 않았으면 생략. 영상 사용 권리는 PM이 확인한다 |
 | `extractor` | object | O | `pipelineVersion`, `mediapipeVersion`, `model`(`pose_landmarker_full` 등). 사용자와 기준의 `model`이 다르면 경고 |
-| `video` | object | O | `width`, `height`(회전 적용 후 px), `sourceFps`, `fps`, `frameStride`, `frameCount`, `durationSec` |
+| `video` | object | O | `width`, `height`(회전 적용 후 px), `sourceFps`, `fps`, `frameStride`, `frameCount`, `durationSec`(**초, 소수** — 결정 003 D5. 백엔드가 ms가 필요하면 `round(durationSec·1000)`으로 변환) |
 | `joints` | string[13] | O | 1절의 이름 순서 그대로(자기 기술용·검증용) |
 | `normalization` | object | O | `origin: "PELVIS_CENTER"`, `scaleTorsoLengthPx`(S), `scaleSource: "ADDRESS_MEDIAN"`, `yAxis: "UP"` |
 | `phases` | object | O | `source`, `events`(4절) |
@@ -131,7 +133,7 @@ MediaPipe Pose Landmarker의 33개 랜드마크 중 13개만 사용한다. 파�
 
 ```json
 {
-  "schemaVersion": "0.1.0",
+  "schemaVersion": "0.2.0",
   "kind": "REFERENCE",
   "proGolferId": "7d1f6b0e-2c4a-4a8e-9a51-3f0c2b6d9e11",
   "referenceSwingId": "c3a9e2f4-5b7d-4e1a-8f20-6d4b1a9c7e35",
@@ -140,10 +142,14 @@ MediaPipe Pose Landmarker의 33개 랜드마크 중 13개만 사용한다. 파�
   "handedness": "RIGHT",
   "createdAt": "2026-12-01T09:00:00Z",
   "source": {
-    "description": "공개 스윙 영상, 정면 촬영, 드라이버"
+    "description": "정면 촬영, 드라이버"
+  },
+  "sourceVideo": {
+    "key": "references/7d1f6b0e-2c4a-4a8e-9a51-3f0c2b6d9e11/c3a9e2f4-5b7d-4e1a-8f20-6d4b1a9c7e35/source.mp4",
+    "contentType": "video/mp4"
   },
   "extractor": {
-    "pipelineVersion": "0.1.0",
+    "pipelineVersion": "0.2.0",
     "mediapipeVersion": "1.2.3",
     "model": "pose_landmarker_full"
   },
@@ -204,4 +210,36 @@ MediaPipe Pose Landmarker의 33개 랜드마크 중 13개만 사용한다. 파�
 ## 8. 버전 규칙
 
 - 필드 추가(선택 필드): minor. 필드 의미·좌표계·관절 목록 변경: major(기준 시퀀스 재생성 필요).
-- Lambda는 `schemaVersion`의 major가 다르면 `REFERENCE_INVALID`로 실패 처리한다.
+- Lambda는 `schemaVersion`의 major가 다르면 `REFERENCE_INVALID`로 실패 처리한다(`error.json`). 0.1.0으로 만든 기준 시퀀스는 0.2.0 Lambda에서 그대로 읽힌다(`sourceVideo`만 없음).
+
+## 9. 기준 시퀀스 등록 배치 (백엔드 시드용 출력)
+
+- 배치는 PM 로컬에서 PM 자격 증명으로 실행한다. 버킷 이름·AWS 프로필은 CLI 인자 또는 환경변수(`S3_MEDIA_BUCKET`, `AWS_PROFILE`)로 받는다.
+- **ID는 배치가 UUID v4(소문자)로 생성한다.** 기존 프로에 스윙을 추가할 때는 `proGolferId`를 인자로 받는다.
+- 업로드 순서: `source.{ext}`(선택) → `pose.json`. `references/`에는 S3 이벤트가 없으므로 순서는 정합성용일 뿐이다.
+- 업로드 후 표준 출력으로 시드용 JSON 1건을 낸다. 백엔드는 이 값을 `reference_swing` 시드로 넣는다.
+
+```json
+{
+  "proGolferId": "7d1f6b0e-2c4a-4a8e-9a51-3f0c2b6d9e11",
+  "referenceSwingId": "c3a9e2f4-5b7d-4e1a-8f20-6d4b1a9c7e35",
+  "cameraView": "FACE_ON",
+  "clubType": "DRIVER",
+  "handedness": "RIGHT",
+  "poseKey": "references/7d1f6b0e-2c4a-4a8e-9a51-3f0c2b6d9e11/c3a9e2f4-5b7d-4e1a-8f20-6d4b1a9c7e35/pose.json",
+  "sourceVideoKey": "references/7d1f6b0e-2c4a-4a8e-9a51-3f0c2b6d9e11/c3a9e2f4-5b7d-4e1a-8f20-6d4b1a9c7e35/source.mp4",
+  "fps": 29.97,
+  "frameCount": 96,
+  "durationSec": 3.203,
+  "poseSchemaVersion": "0.2.0"
+}
+```
+
+`sourceVideoKey`는 영상을 올리지 않았으면 `null`이다.
+
+## 변경 이력
+
+| 버전 | 날짜 | 내용 |
+|---|---|---|
+| 0.1.0 | 2026-12-01 | 초안 |
+| 0.2.0 | 2026-12-21 | 결정 003 반영: 기준 영상 키 `source.{ext}` 명시와 선택 필드 `sourceVideo` 추가, 사용자 시퀀스 키를 `output.prefix` 기준으로 변경, `durationSec`(초) 유지 명시, 기준 시퀀스 등록 배치 출력 형식(9절) 추가 |

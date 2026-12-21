@@ -1,5 +1,5 @@
 {
-  "schemaVersion": "0.1.0",
+  "schemaVersion": "0.2.0",
   "analysisId": "5b2e7c1a-9d3f-4f6e-8a1b-2c4d6e8f0a12",
   "videoId": "a8c4e1f2-3b5d-4c7e-9f10-2d3e4f5a6b7c",
   "referenceSwingId": "c3a9e2f4-5b7d-4e1a-8f20-6d4b1a9c7e35",
@@ -10,7 +10,7 @@
   "completedAt": "2026-12-01T10:15:42Z",
   "processingMs": 11840,
   "pipeline": {
-    "pipelineVersion": "0.1.0",
+    "pipelineVersion": "0.2.0",
     "mediapipeVersion": "1.2.3",
     "model": "pose_landmarker_full"
   },
