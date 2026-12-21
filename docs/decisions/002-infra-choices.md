@@ -4,6 +4,7 @@
 - 작성: 클라우드/배포 에이전트
 - 날짜: 2026-12-01
 - 영향 영역: 전체 (DB 엔진은 백엔드, 배포 방식은 백엔드·AI·프론트)
+- 갱신: 2026-12-21 — [003](003-phase1-pm-decisions.md) 반영(계정·리전, 인증 헤더, ECR, PostgreSQL 버전). 003은 이 문서의 5개 항목을 직접 결정하지 않았으므로 status는 proposed로 둔다
 
 ## 배경
 
@@ -14,7 +15,7 @@
 | 항목 | 권장안 | 대안 |
 |---|---|---|
 | IaC | **Terraform** (S3 백엔드 + 네이티브 잠금) | AWS CDK |
-| DB 엔진 | **PostgreSQL** (RDS 지원 최신 메이저) | MySQL 8.4 |
+| DB 엔진 | **PostgreSQL 16** (백엔드 요청, RDS 표준 지원 ~2029-02-28) | MySQL 8.4 |
 | 프론트 호스팅 | **S3(비공개) + CloudFront OAC**, 같은 배포에서 `/api/*` → EC2 | EC2 Nginx 함께 서빙 |
 | EC2 배포 | **jar + systemd**, GitHub Actions → S3 → SSM Run Command | Docker |
 | CI 인증 | **GitHub OIDC** + `main` 브랜치 한정 역할 | 장기 액세스 키 (금지) |
@@ -51,7 +52,7 @@
 | 로컬 개발 | Docker `postgres` 이미지, Testcontainers | 동일 |
 | **버전 지원 위험** | 최신 메이저 선택 시 수년간 표준 지원 | **MySQL 8.0은 RDS 표준 지원이 2026년 7월 31일에 종료**되어 지금 8.0을 고르면 Extended Support 요금이 붙는다. 8.4를 골라야 한다 |
 
-**권장: PostgreSQL** (RDS가 지원하는 최신 메이저 버전).
+**권장: PostgreSQL 16** (2026-12-21 갱신: 백엔드가 16.x를 요청했다. RDS 표준 지원 종료일은 16이 2029-02-28, 17이 2030-02-28, 18이 2031-02-28로 모두 운영 기간보다 길다. [RDS PostgreSQL 릴리스 캘린더](https://docs.aws.amazon.com/AmazonRDS/latest/PostgreSQLReleaseNotes/postgresql-release-calendar.html), 확인일 2026-12-21).
 - 분석 결과 일부를 `jsonb`로 저장하는 패턴이 자연스럽다(전체 결과는 S3에 있고, 목록 화면용 요약만 DB에).
 - **주의(비용)**: RDS는 메이저 버전의 표준 지원이 끝나면 **RDS Extended Support 요금을 자동으로 부과**한다(vCPU·시간당 과금이라 db.t4g.micro라도 월 수 달러 이상). 생성 시 최신 메이저를 고르고, `auto_minor_version_upgrade = true`로 둔다. 생성 직전에 [RDS 지원 버전 문서](https://docs.aws.amazon.com/AmazonRDS/latest/PostgreSQLReleaseNotes/postgresql-release-calendar.html)에서 표준 지원 종료일을 확인한다.
 - 인스턴스: `db.t4g.micro`(Graviton) 권장. 레거시 프리티어 계정은 t3/t4g 모두 무료이고, 크레딧 계정에서는 t4g가 조금 더 싸다.
@@ -72,6 +73,9 @@
 - `/api/*` 동작: 관리형 캐시 정책 `CachingDisabled`, 관리형 오리진 요청 정책 `AllViewerExceptHostHeader`, 허용 메서드 전체, 오리진 사용자 지정 헤더 `X-Origin-Verify`.
 - **한계(수용)**: CloudFront → EC2 구간이 HTTP다. 도메인을 사면(연 $10~15, Route 53 호스팅 영역 월 $0.50) EC2에 Let's Encrypt를 붙이고 오리진 프로토콜을 HTTPS로 바꾼다.
 - **4단계 검증 항목**: 인증 방식이 `Authorization` 헤더라면 CloudFront가 오리진으로 전달하는지 실제로 확인한다(캐시 정책·오리진 요청 정책 조합에 따라 GET 요청에서 전달되지 않을 수 있다). 문제가 되면 쿠키 기반 세션 또는 사용자 지정 헤더로 바꾼다.
+  - (2026-12-21 갱신) 003 D5로 인증은 사용자 지정 헤더 `X-API-Key`로 정해졌다. `AllViewerExceptHostHeader`가 뷰어 헤더를 모두 전달하므로 위 우려는 해당 없다. 4단계에서 GET 요청 전달만 한 번 확인한다.
+  - `X-Origin-Verify` 값 생성·저장·교체 절차는 [architecture.md 2.1절](../../contracts/infra/architecture.md#21-cloudfront-설정).
+  - API base path는 백엔드 OpenAPI 기준 `/api/v1`이며 CloudFront 동작 `/api/*`에 포함된다.
 
 ## 4. EC2 배포: jar + systemd vs Docker
 
@@ -85,7 +89,7 @@
 | 포트폴리오 | 단순 | 컨테이너 경험 어필 (Lambda 이미지로 이미 확보) |
 
 **권장: jar + systemd.**
-- 1GB 메모리에서 JVM 힙(`-Xmx512m`)을 확보하는 게 우선이다. 여기에 스왑 1GB를 추가한다(배포 가이드에 포함).
+- 1GB 메모리에서 JVM 힙을 확보하는 게 우선이다. 시작값은 백엔드 제안 `-Xms256m -Xmx384m -XX:+UseSerialGC -XX:MaxMetaspaceSize=128m`(2026-12-21 갱신, 처음엔 `-Xmx512m`). 여기에 스왑 1GB를 추가한다(배포 가이드에 포함).
 - 컨테이너 경험은 Lambda 컨테이너 이미지로 이미 보여 줄 수 있다.
 - ECR 저장 용량을 Lambda 이미지에만 쓴다.
 
@@ -110,7 +114,22 @@
 - 권한 목록은 [contracts/infra/architecture.md](../../contracts/infra/architecture.md) 5.3절.
 - 이유: 키 유출 위험이 없고, 세션이 1시간 이내로 만료되며, 브랜치 단위로 배포 권한을 제한할 수 있다. 비용 없음.
 
+## 6. (2026-12-21 추가) 계정·리전과 비용 운영 — 003 D4 반영
+
+- 계정은 2025-07-15 이후 생성된 크레딧 기반 계정이다. 비용·운영 기간 계획은 [free-tier-budget.md](../../infra/docs/free-tier-budget.md)를 따른다.
+- 2026-09-16 이후의 "새 가입 방식(projects)" 계정은 리전이 연락처 국가로 고정된다(한국 → `ap-southeast-2` 시드니). 그래서 리전을 Terraform 변수 `aws_region`으로 빼고 하드코딩하지 않는다([architecture.md 0절](../../contracts/infra/architecture.md#0-계정-유형과-리전)). 서울을 쓰려고 "advanced features"를 켜는 것은 되돌릴 수 없고 spend limit이 사라지므로 PM이 결정한다.
+- 개발 기간에는 EventBridge Scheduler로 EC2·RDS를 매일 밤 정지하는 **개발 모드**를 기본으로 하고, 포트폴리오를 공개하는 기간에만 상시 가동한다.
+- ECR은 최근 이미지 2개만 보관한다(003 D5).
+
 ## 영향
-- 백엔드: PostgreSQL 기준으로 ERD·마이그레이션(Flyway 권장) 작성, `/actuator/health` 노출, `X-Origin-Verify` 검증 필터, API 경로 `/api/*`.
-- 프론트: API 기본 경로를 `/api`(같은 출처)로, SPA 라우팅은 CloudFront 오류 응답으로 처리.
-- AI: Lambda 이미지는 ECR `golf-analyzer`, x86_64.
+- 백엔드: PostgreSQL 16 기준 ERD·마이그레이션(Flyway 권장), `/actuator/health` 노출, `X-Origin-Verify` 검증 필터, API 경로 `/api/v1/*`, 환경변수는 architecture.md 7.1절 `APP_*` 이름.
+- 프론트: API 기본 경로를 `/api/v1`(같은 출처)로, SPA 라우팅은 CloudFront 오류 응답으로 처리.
+- AI: Lambda 이미지는 ECR `golf-analyzer`, x86_64, 압축 크기 450MB 안팎 유지(ECR 2개 보관).
+- 전체: 개발 모드에서는 EC2·RDS가 꺼져 있을 수 있다. 배포·테스트 전에 PM이 시작 스크립트로 켠다.
+
+## 변경 이력
+
+| 날짜 | 내용 |
+|---|---|
+| 2026-12-01 | 제안 |
+| 2026-12-21 | 003 반영: PostgreSQL 16, `X-API-Key` 결정에 따른 3절 검증 항목 정리, JVM 옵션, 6절(계정·리전·개발 모드·ECR) 추가 |

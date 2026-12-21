@@ -1,89 +1,148 @@
-# 클라우드 → 다른 영역 요청 (1단계)
+# 클라우드 → 다른 영역 요청 (1단계, 2차)
 
 - 작성: 클라우드/배포 에이전트
-- 날짜: 2026-12-01
-- 근거 문서: [contracts/storage/s3-keys.md](../../../contracts/storage/s3-keys.md), [contracts/infra/architecture.md](../../../contracts/infra/architecture.md), [001](../../decisions/001-analysis-result-delivery.md), [002](../../decisions/002-infra-choices.md)
-- 001·002가 `proposed` 상태이므로, PM이 다른 안을 고르면 해당 항목은 다시 정리한다.
+- 날짜: 2026-12-21 (1차: 2026-12-01)
+- 근거: [003 PM 결정](../../decisions/003-phase1-pm-decisions.md), [s3-keys.md 0.2.0](../../../contracts/storage/s3-keys.md), [architecture.md 0.2.0](../../../contracts/infra/architecture.md), [001 accepted](../../decisions/001-analysis-result-delivery.md), [free-tier-budget.md](../../../infra/docs/free-tier-budget.md)
 
-각 항목에 우선순위를 붙였다. **필수**는 계약이 맞물리지 않으면 4단계 배포가 깨지는 것, **권장**은 비용·운영 품질에 영향을 주는 것이다.
-
----
-
-## 백엔드에 요청
-
-### 계약 관련
-
-| # | 우선 | 요청 | 이유 |
-|---|---|---|---|
-| B1 | 필수 | SQS 분석 요청 메시지(`contracts/messages/analysis-request.schema.json`)에 `analysisId`, `video{bucket,key}`, `reference{bucket,key}`를 넣고, `schemaVersion` 필드를 추가해 달라. `bucket`은 항상 `S3_MEDIA_BUCKET` 값이다 | Lambda가 버킷 일치를 검사한다. 스키마 버전이 있어야 메시지 형식을 바꿀 때 Lambda가 구분한다 |
-| B2 | 필수 | presigned PUT 발급 API는 요청 본문에 `contentType`, `contentLength`를 받고, `contentType ∈ {video/mp4, video/quicktime}`, `contentLength ≤ 209715200`을 검사한 뒤 **두 값을 서명에 포함**해 달라. 확장자는 `contentType`으로 정한다(`mp4`/`mov`). 만료 900초 | presigned PUT은 크기를 스스로 제한하지 못한다. 서명에 크기를 넣어야 S3가 다른 크기를 거부한다 (s3-keys.md 4절) |
-| B3 | 필수 | 업로드 완료 API에서 `HeadObject`로 객체 존재와 크기를 확인한 뒤에만 분석 요청을 발행해 달라 | 업로드 실패·중단 상태에서 Lambda가 헛돌지 않게 |
-| B4 | 필수 | S3 키는 s3-keys.md 2절 형식 그대로, UUID는 **소문자**로 만들어 달라 | IAM·이벤트 필터가 prefix 기준이다 |
-| B5 | 필수 | DB는 **PostgreSQL** 기준으로 ERD·마이그레이션을 작성해 달라 (002 권장안). 마이그레이션 도구는 Flyway 권장 | RDS 엔진 결정 |
-
-### 결과 반영 (001 권장안 A-1)
-
-| # | 우선 | 요청 | 이유 |
-|---|---|---|---|
-| B6 | 필수 | `golf-analysis-result-events` 큐를 **롱 폴링(WaitTimeSeconds=20, MaxNumberOfMessages=1~10)** 으로 소비하는 컴포넌트를 만들어 달라. 메시지 본문은 AWS S3 이벤트 형식이며, `Records[].s3.object.key`(URL 디코딩 후)에서 `analysisId`와 파일 종류를 파싱한다 | 결과 반영 경로 |
-| B7 | 필수 | `result.json`이면 S3에서 읽어 저장 후 COMPLETED, `error.json`이면 읽어 저장 후 FAILED. **DB 커밋 후에 메시지를 삭제**해 달라 | 커밋 전에 삭제하면 장애 시 결과 유실 |
-| B8 | 필수 | 반영은 `analysisId` 기준 **멱등**이어야 한다(같은 이벤트 2번, 재시도로 같은 키 덮어쓰기). 이미 COMPLETED인 분석에 다시 `result.json` 이벤트가 오면 덮어쓰거나 무시 중 하나로 정해 달라 | S3 이벤트·SQS 모두 최소 1회 전달 |
-| B9 | 필수 | `Records`가 없는 메시지(`s3:TestEvent`)는 무시하고 삭제해 달라 | 알림 설정 시 S3가 테스트 메시지를 1회 보낸다 |
-| B10 | 필수 | **타임아웃 스위퍼**: PROCESSING 상태로 `ANALYSIS_TIMEOUT_MINUTES`(기본 120)를 넘은 분석을 FAILED(사유: timeout)로 바꾸는 스케줄 작업 | Lambda 크래시·타임아웃으로 DLQ로 간 요청은 결과 파일이 생기지 않는다 |
-| B11 | 필수 | 상태 의미를 `PENDING`(레코드 생성, 업로드 전·중) / `PROCESSING`(분석 요청 발행 완료) / `COMPLETED` / `FAILED`로 정의해 달라. Lambda가 DB를 모르므로 "실제 처리 시작"은 알 수 없다 | 001 남는 위험 |
-
-### 운영·배포 관련
-
-| # | 우선 | 요청 | 이유 |
-|---|---|---|---|
-| B12 | 필수 | 모든 API 경로를 **`/api/` 아래**에 둬 달라 | CloudFront가 `/api/*`만 EC2로 보낸다 |
-| B13 | 필수 | 요청 헤더 `X-Origin-Verify`가 `ORIGIN_VERIFY_SECRET`과 다르면 403을 주는 필터. `/actuator/health`는 localhost 요청이면 예외 | EC2가 CloudFront 외 경로로 호출되는 것을 막는다 |
-| B14 | 필수 | 설정값은 architecture.md 7.1절의 **환경변수 이름**으로 받아 달라(`application-prod.yml`에서 `${DB_URL}` 등 참조). AWS 자격 증명은 코드·설정에 두지 말고 SDK 기본 체인(인스턴스 역할)을 써 달라 | 배포 스크립트가 이 이름으로 env 파일을 만든다 |
-| B15 | 필수 | Spring Boot Actuator `/actuator/health`를 열어 달라(health만) | 배포 후 확인, 실패 시 자동 롤백 |
-| B16 | 권장 | 실행 가능한 단일 jar(`bootJar`), Java 21 기준. t3.micro(1GB)에서 `-Xmx512m`으로 정상 동작하도록, 무거운 라이브러리 추가 시 알려 달라 | 메모리 한도 |
-| B17 | 권장 | 운영 프로필에서는 CORS를 끄고(같은 출처), 로컬 프로필에서만 `APP_CORS_ALLOWED_ORIGINS`를 적용해 달라 | |
-| B18 | 권장 | 원본 영상은 **30일 후 자동 삭제**된다. 결과 조회 시 영상 presigned GET을 발급하기 전에 `HeadObject`로 확인하고, 없으면 `videoAvailable: false` 같은 필드로 알려 달라 (OpenAPI에 반영) | S3 수명주기 |
-| B19 | 권장 | 사용자 영상 삭제 기능이 있다면 `uploads/...`와 `results/{analysisId}/` 아래 객체를 함께 지워 달라(권한 부여됨) | 저장 용량 |
-| B20 | 권장 | 로컬 개발: LocalStack으로 S3 → SQS 알림을 쓰거나, 테스트에서 결과 큐에 S3 이벤트 형식 JSON을 직접 넣어 검증해 달라. 샘플 메시지를 `backend/` 테스트 리소스로 두면 좋겠다 | 3단계 로컬 연동 |
-| B21 | 확인 | 인증을 `Authorization` 헤더로 할 계획인지 알려 달라. CloudFront 전달 설정을 4단계에서 검증해야 한다 (002 3절) | |
+**필수**는 계약이 맞물리지 않으면 4단계 배포가 깨지는 것, **권장**은 비용·운영 품질, **확인**은 답만 주면 되는 것이다.
 
 ---
 
-## AI에 요청
+## 1. PM에게 확인 요청
 
-### 계약 관련
-
-| # | 우선 | 요청 | 이유 |
+| # | 우선 | 내용 | 이유 |
 |---|---|---|---|
-| A1 | 필수 | 분석 결과는 `results/{analysisId}/result.json`에 쓰고, 상세 파일이 있으면 **먼저 모두 쓴 뒤 `result.json`을 마지막에** 써 달라. 상세 파일 이름은 `result`, `error` 외의 이름으로 | `result.json` 생성이 완료 이벤트다 |
-| A2 | 필수 | **처리된 실패**(포즈 검출 실패, 영상 길이·형식 오류, 기준 시퀀스 없음 등)는 `results/{analysisId}/error.json`을 쓰고 **예외 없이 정상 종료**해 달라. `error.json` 형식(`analysisId`, `errorCode`, `message`, `schemaVersion` 등)을 `contracts/messages/analysis-result.schema.json`에 함께 정의해 달라 | 재시도해도 같은 결과인 실패를 반복하지 않게. 백엔드가 FAILED 사유를 표시 |
-| A3 | 필수 | **처리되지 않은 실패**(일시적 S3 오류 등)는 예외를 던져 달라. SQS가 최대 3회 재전달 후 DLQ로 보낸다 | |
-| A4 | 필수 | 같은 `analysisId`로 다시 실행되면 같은 키를 덮어쓰는 **멱등** 동작이어야 한다 | 최소 1회 전달 |
-| A5 | 필수 | S3에 쓸 때 `ContentType: application/json`을 지정해 달라 | |
-| A6 | 필수 | 메시지의 `video.bucket`, `reference.bucket`이 환경변수 `S3_MEDIA_BUCKET`과 다르면 `error.json`(코드 예: `INVALID_BUCKET`)으로 처리해 달라. `video.key`는 `uploads/`, `reference.key`는 `references/`로 시작하는지도 확인 | IAM으로도 막히지만 원인을 명확히 |
-| A7 | 필수 | 영상 다운로드 전 `HeadObject`로 크기를 확인하고 `MAX_VIDEO_BYTES` 초과 시 `error.json`. 디코딩 후 길이가 `MAX_VIDEO_SECONDS` 초과면 `error.json` | 이중 방어, 비용 보호 |
-| A8 | 필수 | 프로 기준 시퀀스 배치는 `references/{proGolferId}/{referenceSwingId}/pose.json`에 써 달라. 원본 영상을 보관하려면 같은 폴더의 `source.{mp4|mov}`. 배치는 PM 로컬 자격 증명으로 실행되므로, 버킷 이름·프로필을 CLI 인자 또는 환경변수로 받게 해 달라 | s3-keys.md 2절 |
-
-### Lambda 이미지·성능
-
-| # | 우선 | 요청 | 이유 |
-|---|---|---|---|
-| A9 | 필수 | **처리 시간과 최대 메모리 측정값**을 보고해 달라: 15초 영상 기준 1080p 30fps / 1080p 60fps / 4K 60fps(가능하면), 메모리 2048MB·3008MB 각각. 현재 잠정값은 메모리 3008MB, 타임아웃 300초다 | 타임아웃·메모리·가시성 타임아웃(타임아웃 × 6) 확정 |
-| A10 | 필수 | 이미지는 AWS Lambda Python 베이스 이미지(`public.ecr.aws/lambda/python:3.11` 이상), **x86_64** 기준. arm64로 바꾸고 싶으면 MediaPipe 동작을 검증한 뒤 알려 달라 | 아키텍처는 함수 설정과 같아야 한다 |
-| A11 | 필수 | MediaPipe 모델 파일 등은 **이미지 안에 포함**하고 실행 중 인터넷에서 내려받지 않게 해 달라 | 콜드 스타트 단축, 외부 의존 제거 |
-| A12 | 필수 | 임시 파일은 `/tmp`에만 쓰고, 처리 후 지워 달라(웜 컨테이너에서 누적 방지). `/tmp`는 1024MB로 설정한다 | Lambda 파일 시스템은 `/tmp` 외 읽기 전용 |
-| A13 | 권장 | 이미지 크기를 가능한 한 줄여 달라(목표 1.5GB 이하): `opencv-python-headless` 사용, 빌드 도구 제외, 멀티 스테이지 빌드 | ECR 저장 요금, 콜드 스타트 |
-| A14 | 권장 | 로그는 **단계별 1줄 JSON**(`analysisId`, 단계, 소요 시간)으로, 프레임별 로그·좌표 배열 로그는 남기지 말아 달라 | CloudWatch 무료 수집 5GB 보호 |
-| A15 | 권장 | 핸들러는 이벤트의 `Records[0].body`(배치 크기 1)를 파싱한다. 배치 크기는 1로 고정한다 | 이벤트 소스 매핑 설정 |
-| A16 | 권장 | 환경변수는 architecture.md 7.2절 이름(`S3_MEDIA_BUCKET`, `MAX_VIDEO_BYTES`, `MAX_VIDEO_SECONDS`, `LOG_LEVEL`)을 써 달라. 더 필요하면 이름·의미를 요청으로 남겨 달라 | |
+| P1 | 필수 | **가입 방식 확인**: 콘솔에 리전 선택기가 없고 [AWS Settings](https://settings.aws.com)에 Project가 있으면 "새 가입 방식"이다. 이 경우 리전이 `ap-southeast-2`(시드니)로 고정된다. 서울을 쓰려면 유료 전환 + advanced features 활성화(되돌릴 수 없음, spend limit 사라짐)가 필요하다. 어느 쪽인지 알려 달라 | `aws_region` 값, 지연·문서 표기 ([architecture.md 0절](../../../contracts/infra/architecture.md#0-계정-유형과-리전)) |
+| P2 | 필수 | 계정 생성일 `T`, 현재 플랜(무료/유료), 크레딧 잔액·만료일 | 크레딧 소진·계정 정지 일정 계산 ([free-tier-budget.md 0·4절](../../../infra/docs/free-tier-budget.md)) |
+| P3 | 확인 | 운영 모드 계획: 개발 기간 B(야간 정지), 공개 기간 A(상시)로 가정했다. 포트폴리오를 `T+6개월` 이후에도 띄울지(→ 유료 전환 필요) | 무료 플랜은 6개월 후 정지 |
+| P4 | 권장 | 크레딧 활동(EC2 시작, RDS 생성, Lambda 웹앱, Budgets 예산, DynamoDB 테이블)을 콘솔 안내대로 먼저 끝내기 | 최대 +$100. 가장 싼 운영 기간 연장 |
 
 ---
 
-## 프론트에 공유 (참고)
+## 2. 백엔드에 요청
+
+### 2.1 003 반영으로 생긴 계약 불일치 (OpenAPI·요청 메시지는 백엔드 소유)
+
+| # | 우선 | 요청 | 근거 |
+|---|---|---|---|
+| B22 | 필수 | 분석 요청 메시지 `output`을 `{ bucket, prefix }`로 바꿔 달라. `prefix` = `results/{analysisId}/` (끝 `/` 포함). 설명의 "같은 위치에 status=FAILED" 문구도 `error.json` 방식으로 | 003 D2, [s3-keys.md 2절](../../../contracts/storage/s3-keys.md#분석-요청-메시지와의-관계-outputprefix) |
+| B23 | 필수 | OpenAPI의 업로드 최대 크기 100MB(잠정) → **209,715,200 bytes(200 MiB)** | 003 D3 |
+| B24 | 필수 | OpenAPI의 기준 영상 키 예시 `references/.../video.mp4` → `references/{proGolferId}/{referenceSwingId}/source.{ext}` | 003 D5 |
+| B25 | 필수 | presigned GET 만료를 용도별로: 영상(내 영상·기준 영상) **1시간**, `detail.json` **10분**. 현재 OpenAPI는 셋 다 10분이다. 영상은 `<video>`가 탐색할 때마다 새 Range 요청을 보내므로 10분이면 보는 도중 403이 난다 | 003 D5(S3 수치는 s3-keys.md 기준), [s3-keys.md 4절](../../../contracts/storage/s3-keys.md#presigned-url) |
+| B26 | 필수 | 스위퍼 기본값 20분 → **`PT90M`**. 20분은 요청 큐 가시성 타임아웃(30분)보다 짧아, 재시도로 나중에 성공한 결과가 이미 `FAILED`인 분석에 도착해 버려진다. OpenAPI 설명의 "기본 20분"도 함께 | [architecture.md 6.4절](../../../contracts/infra/architecture.md#64-타임아웃-정합성-스위퍼-시간-근거), 001 |
+| B27 | 필수 | OpenAPI 상태 설명의 `PROCESSING`(Lambda 처리 중) → "분석 요청 발행됨". `PENDING`에서 바로 끝날 수 있다는 문구는 발행 직후 `PROCESSING`이므로 정리 | 003 D5 |
+| B28 | 필수 | 결과 조회 응답에 `videoAvailable` 추가. `HeadObject` 404면 `false`, 영상 URL은 null | 003 D5 |
+| B29 | 확인 | OpenAPI `servers`의 AWS 호스트는 `https://{cloudfrontDomain}/api/v1`(예 `dxxxx.cloudfront.net`)이다. 커스텀 도메인 없음 | [architecture.md 2.1절](../../../contracts/infra/architecture.md#21-cloudfront-설정) |
+
+### 2.2 결과 반영·운영
+
+| # | 우선 | 요청 | 이유 |
+|---|---|---|---|
+| B6 | 필수 | 결과 큐 `golf-analysis-result-events`를 롱 폴링(WaitTimeSeconds=20)으로 소비. 본문은 AWS S3 이벤트 형식, `Records[].s3.object.key`(URL 디코딩 후)에서 `analysisId`와 파일 종류 파싱 | 001 accepted |
+| B7 | 필수 | `result.json` → 읽어 저장 후 `COMPLETED`, `error.json` → 읽어 저장 후 `FAILED`. **DB 커밋 후에 메시지 삭제** | 결과 유실 방지 |
+| B8 | 필수 | `analysisId` 기준 멱등. 백엔드 의견서의 "종료 상태면 무시" 규칙으로 충족된다. 단 **이미 `COMPLETED`면 `error.json`은 무시**(같은 폴더에 둘 다 생기는 드문 경우 `result.json` 우선) | [s3-keys.md 2절 5번](../../../contracts/storage/s3-keys.md#쓰기-순서와-멱등-중요) |
+| B9 | 필수 | `Records`가 없는 메시지(`s3:TestEvent`)는 무시하고 삭제 | |
+| B13 | 필수 | `X-Origin-Verify` ≠ `APP_ORIGIN_VERIFY_SECRET`이면 403. `/actuator/health`는 localhost만 예외. 비교는 `X-API-Key`처럼 상수 시간 | [architecture.md 2.1절](../../../contracts/infra/architecture.md#21-cloudfront-설정) |
+| B14 | 필수 | 환경변수는 [architecture.md 7.1절](../../../contracts/infra/architecture.md#71-백엔드-ec2-spring-boot) 이름으로 받아 달라. 백엔드 요청대로 `APP_` 접두사를 채택했고, 추가분: `APP_ORIGIN_VERIFY_SECRET`, `APP_SQS_ANALYSIS_RESULT_EVENTS_QUEUE_URL`, `APP_S3_PRESIGN_PUT_TTL`, `APP_S3_PRESIGN_VIDEO_GET_TTL`, `APP_S3_PRESIGN_RESULT_GET_TTL`, `APP_UPLOAD_MAX_BYTES` (기간은 ISO-8601) | 배포 스크립트가 이 이름으로 env 파일을 만든다 |
+| B15 | 필수 | `/actuator/health`(health만) | 배포 후 확인·롤백 |
+| B30 | 권장 | 개발 모드에서는 EC2·RDS가 밤마다 꺼진다. 앱이 켜질 때 RDS가 아직 시작 중이면 Hikari 연결 실패로 죽지 않고 재시도하도록(`initializationFailTimeout` 등) 해 달라. 결과 큐 이벤트는 4일 보관되므로 켜진 뒤 반영된다 | [free-tier-budget.md 5절](../../../infra/docs/free-tier-budget.md#5-비용을-줄이는-운영-방법) |
+| B16 | 권장 | 단일 jar(`bootJar`), Java 21. t3.micro에서 `-Xmx384m`(백엔드 제안값 채택)으로 동작 | |
+| B19 | 권장 | 사용자 영상 삭제 기능이 있으면 `uploads/...`와 `results/{analysisId}/` 아래 객체를 함께 삭제(권한 있음) | |
+| B20 | 권장 | 로컬: LocalStack S3 → SQS 알림, 또는 테스트에서 결과 큐에 S3 이벤트 JSON 직접 투입. 샘플을 `backend/` 테스트 리소스로 | |
+
+### 2.3 백엔드 요청에 대한 답
+
+| 백엔드 요청 | 답 |
+|---|---|
+| S3 1 (키 규칙 확인) | 그대로 맞다. 결과는 `detail.json` + `result.json`(마지막) 또는 `error.json` |
+| S3 2 (기준 영상 키, `status.json`) | `references/{proGolferId}/{referenceSwingId}/source.{ext}`. `status.json`은 두지 않는다(003 D5) |
+| S3 3 (버킷 1개) | 맞다. 미디어 버킷 1개, 이름은 `APP_S3_BUCKET` |
+| S3 4 (CORS) | 반영. `PUT`/`GET`/`HEAD`, 헤더 `Content-Type`·`Content-Length`·`Range`, `ETag` 등 노출 ([s3-keys.md 5절](../../../contracts/storage/s3-keys.md#5-cors-규칙-media-버킷)) |
+| S3 5 (보관 기간) | 30일(003 D5). 만료 후 `videoAvailable: false`. 24시간 넘은 `AWAITING_UPLOAD` 행 삭제는 백엔드 판단대로, S3 객체는 수명주기에 맡긴다 |
+| IAM 6 | 반영. `references/*` 읽기 추가, `s3:ListBucket`은 prefix 조건 **없이** 버킷 단위(조건을 붙이면 `HeadObject` 404 판정이 다시 403이 될 수 있음). 결과 큐 소비 권한 포함 |
+| SQS 7 | 표준 큐. Lambda 타임아웃 300초, 가시성 1800초, `maxReceiveCount` 3 → 스위퍼 `PT90M` |
+| 네트워크 8 (HTTPS) | CloudFront 한 배포에서 `/*` = 프론트, `/api/*` = EC2. 브라우저는 HTTPS 같은 출처 `/api/v1` |
+| 9 (스왑·JVM) | 스왑 1GB, 제안 JVM 옵션 채택 |
+| 10 (PostgreSQL 16) | 채택. RDS 표준 지원 2029-02-28까지 |
+| 환경변수 표 | `APP_` 이름 채택. `APP_INTERNAL_CALLBACK_TOKEN`은 B안 미채택이라 등록하지 않는다 |
+
+---
+
+## 3. AI에 요청
+
+| # | 우선 | 요청 | 근거 |
+|---|---|---|---|
+| A1 | 필수 | 성공: `{prefix}detail.json`(및 선택 부속 파일)을 먼저, `{prefix}result.json`을 **마지막에**. 부속 파일 이름은 `result`, `error`, `status`가 아닌 것 | 003 D2 |
+| A2 | 필수 | 처리된 실패: `{prefix}error.json`만 쓰고 예외 없이 종료. 스키마는 `analysis-error.schema.json`(AI 소유) | 003 D2. 1차 AI 의견(실패도 `result.json`)은 PM 결정으로 `error.json` 방식이 됨 |
+| A17 | 필수 | 결과 위치는 메시지 `output.prefix`에서 읽는다. `output.bucket` = `S3_MEDIA_BUCKET`, `prefix` = `results/{analysisId}/`(메시지 `analysisId`와 일치)인지 검사하고 아니면 처리하지 않음(`INVALID_BUCKET` 등) | [s3-keys.md 2절](../../../contracts/storage/s3-keys.md#분석-요청-메시지와의-관계-outputprefix) |
+| A3 | 필수 | 일시 오류는 예외를 던져 SQS 재시도. 마지막 시도 판정은 `ApproximateReceiveCount ≥ MAX_RECEIVE_COUNT`(환경변수 **추가함**, 값 3) | AI 요청 1.4 반영 |
+| A7 | 필수 | `HeadObject` 크기 > `MAX_VIDEO_BYTES`(209715200) → `error.json`. 길이 > `MAX_VIDEO_SECONDS`(**15**로 변경) → `VIDEO_TOO_LONG` | 003 D3 |
+| A8 | 필수 | 기준 시퀀스 배치: `references/{proGolferId}/{referenceSwingId}/pose.json`, 프로 원본 영상은 같은 폴더 `source.{mp4|mov}`(나란히 보기에 쓰므로 가능하면 함께 올림) | 003 D5 |
+| A9 | 필수 | 2단계 처리 시간·최대 메모리 실측 보고(3008MB 시작값, 2048MB 비교). 타임아웃을 바꾸면 가시성 타임아웃·스위퍼를 같이 바꿔야 하므로 값이 정해지면 알려 달라 | [architecture.md 6.4절](../../../contracts/infra/architecture.md#64-타임아웃-정합성-스위퍼-시간-근거) |
+| A12 | 필수 | 임시 파일은 `/tmp`에만, 처리 후 삭제. `/tmp` 1024MB | |
+| A13 | 권장 | ECR에 최근 2개를 보관하므로 이미지 압축 크기를 450MB 안팎으로 유지(현재 추정 350~450MB). 크게 늘면 알려 달라 | 003 D5 |
+| A14 | 권장 | 로그는 단계별 1줄 JSON, 프레임별 로그 금지 | |
+
+### 3.1 AI 요청에 대한 답
+
+| AI 요청 | 답 |
+|---|---|
+| 1.1 Lambda 2048MB / 120초 / `/tmp` 512MB | 003 D5로 **시작값 3008MB / 300초 / 1024MB**. 2단계 실측 후 조정 |
+| 1.1 베이스 이미지 python:3.12, x86_64 | 수용. 1차 요청의 "3.11 이상"과 충돌 없음 |
+| 1.1 `MaximumConcurrency` = 2, VPC 밖 | 이미 반영 |
+| 1.2 batch 1, 가시성 ≥ 720초, maxReceiveCount 3, DLQ 14일 | 반영(가시성 1800초) |
+| 1.3 ECR 최근 1~2개 | 최근 2개 + 태그 없는 이미지 1일 후 삭제 |
+| 1.4 환경변수 | `MAX_RECEIVE_COUNT` 추가, `MAX_VIDEO_SECONDS` 15. `CALLBACK_*`은 B안 미채택이라 등록하지 않음 |
+| 1.5 권한 | 반영. 로그 보존 14일 |
+| 1.6 사용량 | 3008MB 기준 분석당 약 264 GB-초, 월 90건이면 상시 무료의 6% |
+| 0절 "15초 = 900프레임" 정정 | 반영(30fps 샘플링 최대 약 450프레임) |
+
+---
+
+## 4. 프론트에 공유 (오케스트레이터 경유)
 
 | # | 내용 |
 |---|---|
-| F1 | 운영에서 API 기본 경로는 같은 출처 `/api` (`VITE_API_BASE_URL`). 로컬은 `http://localhost:8080/api` |
-| F2 | S3 업로드는 presigned URL에 `PUT`, 헤더 `Content-Type`을 presign 요청 때 보낸 값과 **똑같이** 보내야 한다. 파일 크기도 presign 요청 때 보낸 값과 같아야 한다 |
-| F3 | S3 CORS 허용 출처는 CloudFront 도메인과 `http://localhost:5173`. 다른 포트를 쓰면 알려 달라 |
-| F4 | SPA 라우팅은 CloudFront가 403/404를 `/index.html`로 돌려주는 방식이다. 빌드 결과물은 `dist/` 기준으로 가정한다 |
+| F1 | 운영 API 기본 경로는 같은 출처 `/api/v1` (`VITE_API_BASE_URL`). 로컬 `http://localhost:8080/api/v1` |
+| F2 | 업로드는 presigned `PUT`, `uploadHeaders`를 그대로. 파일 크기는 presign 요청 값과 같아야 한다. 최대 200 MiB, `video/mp4`·`video/quicktime` |
+| F3 | 영상 길이 15초 초과는 서버가 업로드 후 `VIDEO_TOO_LONG`으로 실패시킨다. 업로드 전에 브라우저에서 길이를 확인해 안내해 달라(003 D3) |
+| F4 | 영상 presigned URL은 1시간, `detail.json`은 10분. S3가 403을 주면 결과 API를 다시 호출 |
+| F5 | S3 CORS 허용 출처: CloudFront 도메인, `http://localhost:5173` |
+| F6 | SPA 라우팅은 CloudFront가 403/404를 `/index.html`로. 빌드 결과물은 `dist/` |
+| F7 | 개발 모드에서는 API 서버가 꺼져 있을 수 있다(CloudFront가 502/504). "서버 꺼짐" 안내가 있으면 좋다 |
+
+---
+
+## 5. 반영하지 못한 요청과 이유
+
+| 요청 | 출처 | 이유 |
+|---|---|---|
+| Lambda 2048MB / 120초 / `/tmp` 512MB | AI 1.1 | 003 D5가 시작값을 3008/300/1024로 정함. 실측 후 조정 |
+| 업로드 ≤ 100MB, 길이 1.5~15초 | AI 2.3, 백엔드 10 | 003 D3가 200 MiB·15초로 정함. 최소 길이(1.5초)는 003에 없어 인프라 값으로 두지 않음(필요하면 AI가 `error.json`으로 처리) |
+| 실패도 `result.json`에 `status: FAILED`, `error.json` 이벤트 제거 | AI 0절, 백엔드 AI-2 | 003 D2가 `error.json` 별도 파일로 정함 |
+| `results/{analysisId}/status.json` 키 | 백엔드 S3-2, AI 2.6 | 003 D5 |
+| 기준 영상 키 `video.mp4` | 백엔드 S3-2 | 003 D5가 `source.{ext}`로 통일 |
+| 결과 큐 소비 권한을 "A-2 채택 시"로 한정 | 백엔드 IAM-6 | 이벤트 방식이 채택돼 처음부터 부여 |
+| `APP_INTERNAL_CALLBACK_TOKEN`, `CALLBACK_URL`, `CALLBACK_TOKEN_PARAM` | 백엔드 환경변수, AI 1.4 | 001에서 B안 미채택 |
+| `uploads/` 90일 보관 예시 | 백엔드 S3-5 | 003 D5가 30일 전제. 변수 `upload_retention_days`로 바꿀 수 있음 |
+| `APP_ANALYSIS_TIMEOUT` 기본 20분 | 백엔드 SQS-7, 의견서 | 가시성 타임아웃보다 짧아 결과 유실 위험. `PT90M`으로 반대 제안(B26) |
+| 예약 동시성 2 | (1차 클라우드 안) | 신규 계정 동시성 한도(10)에서는 설정 불가할 수 있어 ESM 최대 동시성으로 대체(AI 1.1과 같음) |
+| arm64 | AI 1.1 | AI 검증 후 재검토 |
+| Terraform 코드, 배포 가이드(`infra/README.md`), 시작/정지 스크립트 | (클라우드 자체 작업) | 1단계 범위 밖. 계약 approved 후 4단계에서 작성 |
+
+---
+
+## 6. 1차 요청 중 해결·변경된 항목
+
+| 1차 # | 상태 |
+|---|---|
+| B1 (요청 메시지 필드) | 백엔드 반영됨. `output` 형식만 B22로 변경 |
+| B2 (presign 크기·형식 서명) | 백엔드 반영됨(필드명 `fileSizeBytes`). 상한만 B23 |
+| B3, B4, B5 | 백엔드 반영됨 |
+| B10 (스위퍼 120분) | `PT90M`으로 재계산 → B26 |
+| B11 (상태 의미) | 003 D5로 확정 → B27 |
+| B12 (`/api/` 아래) | 반영됨(`/api/v1`) |
+| B17 (운영 CORS 끔) | `APP_CORS_ALLOWED_ORIGINS`를 운영에서 비움 |
+| B18 (`videoAvailable`) | 003 D5로 확정 → B28 |
+| B21 (인증 헤더) | `X-API-Key`로 결정. CloudFront 전달 확인됨(정책상), 4단계 실측 |
+| A4, A5, A6, A10, A11, A15, A16 | 유지(AI 문서에 반영됨) |

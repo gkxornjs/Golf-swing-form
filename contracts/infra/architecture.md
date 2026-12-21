@@ -1,17 +1,32 @@
 ```
 status: draft
 owner: cloud
-version: 0.1.0
+version: 0.2.0
 ```
 
 # 인프라 구성도·권한·환경변수
 
 이 문서는 AWS에 무엇을 어떻게 만드는지, 각 컴포넌트가 어떤 권한과 환경변수를 받는지 정한다. 백엔드·AI 코드는 여기 적힌 환경변수 이름과 권한만 가정한다.
 
-- 리전: `ap-northeast-2` (서울), 환경: `prod` 하나 (1인용, 스테이징 없음)
-- 리소스 이름 접두사: `golf`
-- 전제 결정: [001 결과 반영 방식](../../docs/decisions/001-analysis-result-delivery.md) 권장안 A, [002 인프라 선택](../../docs/decisions/002-infra-choices.md) 권장안 (둘 다 `proposed` — PM이 바꾸면 이 문서도 갱신)
+- 환경: `prod` 하나 (1인용, 스테이징 없음). 리소스 이름 접두사: `golf`. 모든 리소스에 태그 `Project=golf-swing-form` (Terraform `default_tags`)
+- 전제 결정: [001 결과 반영 방식](../../docs/decisions/001-analysis-result-delivery.md) **accepted**, [002 인프라 선택](../../docs/decisions/002-infra-choices.md) proposed, [003 1단계 PM 결정](../../docs/decisions/003-phase1-pm-decisions.md) accepted
 - S3 키 규칙: [contracts/storage/s3-keys.md](../storage/s3-keys.md)
+- 비용·크레딧·teardown: [infra/docs/free-tier-budget.md](../../infra/docs/free-tier-budget.md)
+
+---
+
+## 0. 계정 유형과 리전
+
+AWS 계정은 2025-07-15 이후 생성된 **크레딧 기반 프리티어 계정**이다([003 D4](../../docs/decisions/003-phase1-pm-decisions.md)). 그런데 2026-09-16부터 AWS가 새 가입 방식("Sign up for AWS (new)", 프로젝트 단위 계정)을 함께 운영하고 있어, 가입 방식에 따라 **리전을 고를 수 있는지**가 다르다.
+
+| 가입 방식 | 확인 방법 | 리전 | 이 문서의 영향 |
+|---|---|---|---|
+| 일반 가입 (advanced) | 콘솔 우측 상단에 리전 선택기가 있음 | 자유 선택 | `aws_region = "ap-northeast-2"`(서울) 그대로 |
+| 새 가입 방식 (projects) | [AWS Settings](https://settings.aws.com) → Project → Additional Info에 Region이 표시됨, 콘솔에 리전 선택기 없음 | 연락처 국가로 **고정**. 한국(KR)은 **`ap-southeast-2`(시드니)** | `aws_region = "ap-southeast-2"`. 서울을 쓰려면 "advanced features 활성화"가 필요한데, 유료 플랜 전환이 선행되고 **되돌릴 수 없으며** spend limit이 사라진다 |
+
+- 모든 리전 값은 Terraform 변수 `aws_region` 하나에서 나온다. 문서·코드에 `ap-northeast-2`를 하드코딩하지 않는다(백엔드·AI는 `AWS_REGION` 환경변수 또는 SDK 기본값을 쓴다).
+- 시드니로 가면 한국에서 API 왕복 지연이 늘어난다(약 100~150ms 추정). 1인 포트폴리오에서는 수용 가능하다. 단가는 서울과 비슷하다(RDS db.t4g.micro 월 약 $18로 동일, 출처는 free-tier-budget.md).
+- **PM 확인 필요**: 계정이 어느 가입 방식인지. 확인 전에는 서울을 기본값으로 둔다.
 
 ---
 
@@ -23,7 +38,7 @@ flowchart LR
 
     subgraph edge[CloudFront 배포 1개]
         cf_web["기본 경로 /*"]
-        cf_api["/api/*"]
+        cf_api["/api/* (+ X-Origin-Verify)"]
     end
 
     subgraph vpc[VPC 10.20.0.0/16 · NAT 없음]
@@ -31,7 +46,7 @@ flowchart LR
             ec2["EC2 t3.micro<br/>Spring Boot :8080<br/>(jar + systemd)"]
         end
         subgraph priv[프라이빗 서브넷 · 인터넷 경로 없음]
-            rds[("RDS PostgreSQL<br/>db.t4g.micro · Single-AZ")]
+            rds[("RDS PostgreSQL 16<br/>db.t4g.micro · Single-AZ")]
         end
     end
 
@@ -42,8 +57,9 @@ flowchart LR
     sqsres["SQS golf-analysis-result-events"]
     dlqres["SQS golf-analysis-result-events-dlq"]
     lambda["Lambda golf-analyzer<br/>컨테이너 이미지 · VPC 밖"]
-    ecr[("ECR golf-analyzer")]
+    ecr[("ECR golf-analyzer<br/>최근 2개 보관")]
     ssm[("SSM Parameter Store")]
+    sched["EventBridge Scheduler<br/>개발 모드 야간 정지"]
 
     user --> cf_web --> s3web
     user --> cf_api --> ec2
@@ -52,21 +68,23 @@ flowchart LR
     ec2 -- "presign 발급 / HeadObject / 결과 읽기" --> s3media
     ec2 -- "SendMessage" --> sqsreq
     sqsreq -- "이벤트 소스 매핑<br/>batch 1, 최대 동시성 2" --> lambda
-    sqsreq -. "3회 실패" .-> dlqreq
-    lambda -- "영상·기준 읽기 / 결과 쓰기" --> s3media
+    sqsreq -. "3회 수신 후" .-> dlqreq
+    lambda -- "영상·기준 읽기 / detail→result 또는 error 쓰기" --> s3media
     s3media -- "results/*/result.json, error.json<br/>ObjectCreated 이벤트" --> sqsres
-    sqsres -. "3회 실패" .-> dlqres
+    sqsres -. "5회 수신 후" .-> dlqres
     ec2 -- "롱 폴링" --> sqsres
     ecr -. 이미지 .-> lambda
-    ssm -. "배포 시 DB 비밀번호 등" .-> ec2
+    ssm -. "배포 시 비밀값" .-> ec2
+    sched -. "StopInstances / StopDBInstance" .-> ec2
+    sched -.-> rds
 ```
 
 ### 요청 흐름
-1. 브라우저가 CloudFront에서 React 앱을 받는다. API 호출은 같은 도메인의 `/api/*`로 보내고, CloudFront가 EC2:8080으로 전달한다(같은 출처라 API에 CORS가 필요 없다).
-2. 브라우저가 백엔드에서 presigned PUT URL을 받아 `golf-media/uploads/...`에 영상을 직접 올린다.
-3. 업로드 완료 API를 받은 백엔드가 `HeadObject`로 확인한 뒤 `golf-analysis-request`에 메시지를 발행한다.
-4. Lambda가 메시지를 받아 영상과 기준 시퀀스를 읽고, `results/{analysisId}/result.json`(실패 시 `error.json`)을 쓴다.
-5. S3 이벤트가 `golf-analysis-result-events`로 들어가고, 백엔드가 롱 폴링으로 받아 RDS에 반영한다.
+1. 브라우저가 CloudFront에서 React 앱을 받는다. API는 같은 도메인의 `/api/v1/*`로 호출하고, CloudFront가 `X-Origin-Verify` 헤더를 붙여 EC2:8080으로 전달한다(같은 출처라 API에 CORS가 필요 없다).
+2. 브라우저가 백엔드에서 presigned PUT URL을 받아 `golf-media/uploads/...`에 영상을 직접 올린다(200 MiB 이하, mp4/quicktime).
+3. 분석 요청 API를 받은 백엔드가 `HeadObject`로 확인한 뒤 `golf-analysis-request`에 메시지를 발행하고 상태를 `PROCESSING`으로 둔다([003 D5](../../docs/decisions/003-phase1-pm-decisions.md): `PROCESSING` = 요청 발행됨).
+4. Lambda가 메시지를 받아 영상과 기준 시퀀스를 읽고, 성공이면 `detail.json` → `result.json`, 처리된 실패면 `error.json`을 `output.prefix`(`results/{analysisId}/`)에 쓴다.
+5. S3 이벤트가 `golf-analysis-result-events`로 들어가고, 백엔드가 롱 폴링으로 받아 RDS에 멱등 반영한다.
 6. 프론트는 상태 조회 API를 폴링해 결과를 표시한다.
 
 ---
@@ -75,37 +93,58 @@ flowchart LR
 
 | 컴포넌트 | 이름 | 사양 | 설명 |
 |---|---|---|---|
-| CloudFront | (배포 1개) | 가격 등급 `PriceClass_200`(아시아 포함), 기본 인증서(`*.cloudfront.net`) | `/*` → `golf-web`(OAC), `/api/*` → EC2 퍼블릭 DNS:8080 (HTTP, 캐시 비활성화) |
-| S3 | `golf-web-{accountId}` | 퍼블릭 차단, SSE-S3 | React 빌드 결과. SPA 라우팅을 위해 CloudFront 사용자 지정 오류 응답 403/404 → `/index.html`(200) |
-| S3 | `golf-media-{accountId}` | 퍼블릭 차단, SSE-S3, CORS, 수명주기 | 영상·기준 시퀀스·결과 ([s3-keys.md](../storage/s3-keys.md)) |
-| S3 | `golf-artifacts-{accountId}` | 퍼블릭 차단, SSE-S3, 14일 만료 | 백엔드 jar 배포 산출물 |
-| EC2 | `golf-api` | `t3.micro`, Amazon Linux 2023, gp3 20GB, IMDSv2 필수, 키 페어 없음 | Spring Boot jar를 systemd로 실행. 접속은 SSM Session Manager만 사용(SSH 포트 열지 않음) |
-| Elastic IP | `golf-api-eip` | 1개 | EC2 재시작 시 퍼블릭 DNS가 바뀌어 CloudFront 오리진이 깨지는 것을 막는다 |
-| RDS | `golf-db` | PostgreSQL(RDS 지원 최신 메이저), `db.t4g.micro`, gp2 20GB, Single-AZ | 아래 RDS 설정 참고 |
-| SQS | `golf-analysis-request` (+`-dlq`) | 표준 큐, SSE-SQS | 분석 요청. 백엔드 → Lambda |
-| SQS | `golf-analysis-result-events` (+`-dlq`) | 표준 큐, SSE-SQS | S3 결과 생성 이벤트. S3 → 백엔드 |
-| Lambda | `golf-analyzer` | 컨테이너 이미지, x86_64, VPC 밖 | 포즈 추출·DTW 비교. 6절 참고 |
-| ECR | `golf-analyzer` | 프라이빗, 태그 불변(IMMUTABLE), 푸시 시 스캔 끔 | Lambda 이미지. 수명주기: 최근 이미지 3개만 보관 |
-| SSM Parameter Store | `/golf/prod/...` | Standard 등급, SecureString(`aws/ssm` 키) | DB 비밀번호 등 비밀값 |
-| CloudWatch Logs | `/aws/lambda/golf-analyzer` | 보존 14일 | 8절 참고 |
+| CloudFront | (배포 1개) | `PriceClass_200`, 기본 인증서(`*.cloudfront.net`) | `/*` → `golf-web`(OAC), `/api/*` → EC2. 2.1절 |
+| S3 | `golf-web-{accountId}` | 퍼블릭 차단, SSE-S3 | React 빌드 결과. SPA 라우팅: CloudFront 사용자 지정 오류 응답 403/404 → `/index.html`(200) |
+| S3 | `golf-media-{accountId}` | 퍼블릭 차단, SSE-S3, CORS, 수명주기, 이벤트 알림 | [s3-keys.md](../storage/s3-keys.md) |
+| S3 | `golf-artifacts-{accountId}` | 퍼블릭 차단, SSE-S3, 14일 만료 | 백엔드 jar |
+| EC2 | `golf-api` | `t3.micro`, Amazon Linux 2023, **gp3 12GB**, IMDSv2 필수, 키 페어 없음, 스왑 1GB | Spring Boot jar를 systemd로 실행. 접속은 SSM Session Manager만 |
+| Elastic IP | `golf-api-eip` | 1개 (Terraform 변수 `use_elastic_ip`, 기본 `true`) | EC2 재시작 시 퍼블릭 DNS가 바뀌어 CloudFront 오리진이 깨지는 것을 막는다. 개발 모드에서 끄는 선택지는 free-tier-budget.md 5절 |
+| RDS | `golf-db` | **PostgreSQL 16**(최신 마이너), `db.t4g.micro`, gp2 20GB, Single-AZ | 2.2절 |
+| SQS | `golf-analysis-request` (+`-dlq`) | 표준 큐, SSE-SQS | 분석 요청. 백엔드 → Lambda. 6.1절 |
+| SQS | `golf-analysis-result-events` (+`-dlq`) | 표준 큐, SSE-SQS | S3 결과 생성 이벤트. S3 → 백엔드. 6.2절 |
+| Lambda | `golf-analyzer` | 컨테이너 이미지, x86_64, VPC 밖, 3008MB / 300초 / `/tmp` 1024MB | 포즈 추출·DTW 비교. 6.3절 |
+| ECR | `golf-analyzer` | 프라이빗, 태그 불변, 푸시 시 스캔 끔 | **수명주기: 태그 있는 이미지 최근 2개만 보관, 태그 없는 이미지 1일 후 삭제** |
+| SSM Parameter Store | `/golf/prod/...` | Standard 등급, SecureString(`aws/ssm` 키) | 비밀값 |
+| CloudWatch Logs | `/aws/lambda/golf-analyzer` | 보존 14일 | 8절 |
 | SNS | `golf-alerts` | 이메일 구독 1개 | CloudWatch 알람 알림 |
-| AWS Budgets | `golf-monthly` 등 | — | 9절 참고 |
+| AWS Budgets | `golf-credit-burn` 등 3개 | 알림만(액션 없음) | 9절 |
+| EventBridge Scheduler | `golf-dev-nightly-stop` | 매일 02:00 KST, 변수 `dev_stop_schedule_enabled`(기본 `true`) | EC2·RDS를 밤마다 정지. 켜는 것은 수동 스크립트. free-tier-budget.md 5절 |
 | IAM OIDC 공급자 | `token.actions.githubusercontent.com` | — | GitHub Actions가 장기 키 없이 역할을 맡는다 |
 
-### RDS 설정 (프리티어·비용 방지)
+### 2.1 CloudFront 설정
+
+| 항목 | `/*` (기본) | `/api/*` |
+|---|---|---|
+| 오리진 | `golf-web` S3 (OAC) | EC2 Elastic IP의 퍼블릭 DNS, HTTP 전용, 포트 8080 |
+| 뷰어 프로토콜 | HTTPS로 리디렉션 | HTTPS로 리디렉션 |
+| 허용 메서드 | GET, HEAD | GET, HEAD, OPTIONS, PUT, POST, PATCH, DELETE |
+| 캐시 정책 | `CachingOptimized` | `CachingDisabled` |
+| 오리진 요청 정책 | 없음 | `AllViewerExceptHostHeader` (뷰어의 `X-API-Key`, `Content-Type`, 쿼리 문자열이 그대로 전달된다) |
+| 오리진 사용자 지정 헤더 | 없음 | **`X-Origin-Verify: {ORIGIN_VERIFY_SECRET}`** |
+| 오리진 응답 제한 시간 | — | 30초 (기본값) |
+
+**`X-Origin-Verify` 헤더 ([003 D5](../../docs/decisions/003-phase1-pm-decisions.md))**
+- 값: Terraform `random_password`(길이 32, 특수문자 없음)로 만들고 SSM SecureString `/golf/prod/backend/origin-verify-secret`에 저장한다. 같은 값을 CloudFront 오리진 사용자 지정 헤더에 넣는다.
+- 이 헤더는 CloudFront → 오리진 구간에만 붙고 뷰어에게는 보이지 않는다. 뷰어가 같은 이름의 헤더를 보내도 CloudFront가 오리진 사용자 지정 헤더 값으로 덮어쓴다.
+- 백엔드는 이 값과 다르면 403을 돌려준다. `/actuator/health`는 EC2 내부(localhost) 요청에 한해 예외다(배포 스크립트 헬스체크용). CloudFront는 `/api/*`만 전달하므로 `/actuator/*`는 외부에서 닿지 않는다.
+- 값은 Terraform 상태 파일과 CloudFront 설정(`cloudfront:GetDistributionConfig` 권한자)에 평문으로 남는다. 상태 버킷은 비공개·암호화이고 PM만 접근하므로 수용한다.
+- 교체 절차: Terraform으로 새 값 적용(SSM + CloudFront 동시) → 백엔드 재배포(새 env 파일). CloudFront 배포 전파(수 분) 동안 일부 요청이 403이 될 수 있다. 1인용이라 수용한다.
+- 인증 헤더는 `X-API-Key`(사용자 지정 헤더)로 결정됐다. `AllViewerExceptHostHeader`가 전달하므로 002의 `Authorization` 헤더 전달 우려는 해당 없다. 4단계에서 GET 요청에 키가 전달되는지 한 번 확인한다.
+
+### 2.2 RDS 설정 (비용 방지)
 
 | 항목 | 값 | 이유 |
 |---|---|---|
-| Multi-AZ | **끔** | 프리티어는 Single-AZ만. 켜면 비용 2배 |
-| 퍼블릭 액세스 | **끔** (`publicly_accessible = false`) | 퍼블릭 IPv4 요금과 노출 방지 |
-| 스토리지 | gp2 20GB, **자동 확장 끔** (`max_allocated_storage` 미설정) | 프리티어 20GB를 넘지 않게 |
-| 백업 보존 | 1일 | 자동 백업은 DB 크기만큼 무료. 길게 둘 필요 없음 |
-| Performance Insights | 끔 | |
-| 향상된 모니터링 | 끔 (`monitoring_interval = 0`) | CloudWatch Logs 요금 발생 방지 |
-| 로그 내보내기 | 끔 | 같은 이유 |
-| 삭제 보호 | 켬 | 실수 삭제 방지. teardown 때만 끈다 |
-| 엔진 버전 | RDS가 지원하는 최신 PostgreSQL 메이저 | 표준 지원이 끝난 버전은 **RDS Extended Support 요금**이 자동 부과된다 |
-| 마스터 비밀번호 | `manage_master_user_password = false`, 비밀번호는 SSM SecureString | Secrets Manager는 비밀 1개당 월 $0.40 유료 |
+| 엔진 | PostgreSQL **16** (생성 시점 최신 마이너), `auto_minor_version_upgrade = true` | 백엔드 요청. RDS 표준 지원 종료 2029-02-28. 이후엔 Extended Support 요금이 자동 부과되므로 그 전에 메이저 업그레이드 |
+| Multi-AZ | **끔** | 비용 2배 |
+| 퍼블릭 액세스 | **끔** | 퍼블릭 IPv4 요금과 노출 방지 |
+| 스토리지 | gp2 20GB(최소값), **자동 확장 끔** | |
+| 백업 보존 | 1일 | 백업 저장은 DB 스토리지 크기까지 추가 요금 없음 |
+| Performance Insights / 향상된 모니터링 / 로그 내보내기 | 모두 끔 | CloudWatch 요금 방지 |
+| 삭제 보호 | 켬 | teardown 때만 끈다 |
+| 최종 스냅샷 | 변수 `rds_skip_final_snapshot`(기본 `false`) | teardown 시 결정. 스냅샷을 남기면 GB-월 과금 |
+| 마스터 비밀번호 | `manage_master_user_password = false`, SSM SecureString | Secrets Manager는 비밀당 월 $0.40 |
+| 정지 | 개발 모드에서 Scheduler가 매일 정지. **정지 7일 후 RDS가 자동 시작**되므로 매일 정지 스케줄이 이를 다시 끈다 | free-tier-budget.md 5절 |
 
 ---
 
@@ -116,30 +155,29 @@ flowchart LR
 | 이름 | CIDR | AZ | 라우팅 | 용도 |
 |---|---|---|---|---|
 | `golf-vpc` | `10.20.0.0/16` | — | — | |
-| `golf-public-a` | `10.20.0.0/24` | ap-northeast-2a | `0.0.0.0/0` → 인터넷 게이트웨이 | EC2 |
-| `golf-public-c` | `10.20.1.0/24` | ap-northeast-2c | `0.0.0.0/0` → 인터넷 게이트웨이 | 예비 (현재 비어 있음) |
-| `golf-private-a` | `10.20.10.0/24` | ap-northeast-2a | VPC 내부만 | RDS |
-| `golf-private-c` | `10.20.11.0/24` | ap-northeast-2c | VPC 내부만 | RDS 서브넷 그룹 요건(2개 AZ) 충족용 |
+| `golf-public-a` | `10.20.0.0/24` | `{region}a` | `0.0.0.0/0` → 인터넷 게이트웨이 | EC2 |
+| `golf-public-c` | `10.20.1.0/24` | `{region}c` | `0.0.0.0/0` → 인터넷 게이트웨이 | 예비 (비어 있음) |
+| `golf-private-a` | `10.20.10.0/24` | `{region}a` | VPC 내부만 | RDS |
+| `golf-private-c` | `10.20.11.0/24` | `{region}c` | VPC 내부만 | RDS 서브넷 그룹 요건(2개 AZ) |
 
-- **NAT Gateway를 만들지 않는다.** 프라이빗 서브넷에는 RDS만 있고 RDS는 외부로 나갈 일이 없다. NAT Gateway는 서울 기준 시간당 약 $0.059(월 약 $43) + 처리 GB당 약 $0.059다.
-- **VPC 엔드포인트도 만들지 않는다.** Lambda는 VPC 밖이고, EC2는 퍼블릭 서브넷에서 인터넷 게이트웨이로 S3·SQS·SSM에 접근한다(같은 리전 S3 전송은 무료).
-- RDS는 서브넷 그룹 요건 때문에 2개 AZ에 서브넷이 필요하지만, Single-AZ이므로 인스턴스는 하나만 뜬다.
+- AZ 이름은 `data "aws_availability_zones"`로 가져온 앞의 두 개를 쓴다(리전이 바뀌어도 동작).
+- **NAT Gateway를 만들지 않는다**(월 약 $43). **VPC 인터페이스 엔드포인트도 만들지 않는다**(엔드포인트·AZ당 월 약 $9.5). Lambda는 VPC 밖이고, EC2는 인터넷 게이트웨이로 AWS API에 접근한다.
 - IPv6는 쓰지 않는다.
 
 ### 보안 그룹
 
 | 이름 | 방향 | 프로토콜/포트 | 출발지/목적지 | 이유 |
 |---|---|---|---|---|
-| `golf-api-sg` (EC2) | 인바운드 | TCP 8080 | 관리형 접두사 목록 `com.amazonaws.global.cloudfront.origin-facing` | CloudFront에서 오는 요청만 받는다 |
-| `golf-api-sg` | 인바운드 | TCP 22 | **없음** | SSH 대신 SSM Session Manager 사용 |
+| `golf-api-sg` (EC2) | 인바운드 | TCP 8080 | 관리형 접두사 목록 `com.amazonaws.global.cloudfront.origin-facing` | CloudFront에서 오는 요청만 |
+| `golf-api-sg` | 인바운드 | TCP 22 | **없음** | SSM Session Manager 사용 |
 | `golf-api-sg` | 아웃바운드 | 전체 | `0.0.0.0/0` | AWS API, 패키지 설치 |
-| `golf-db-sg` (RDS) | 인바운드 | TCP 5432 | `golf-api-sg` | EC2에서만 DB 접속 |
+| `golf-db-sg` (RDS) | 인바운드 | TCP 5432 | `golf-api-sg` | EC2에서만 |
 | `golf-db-sg` | 아웃바운드 | 없음 | — | |
 
 - CloudFront 접두사 목록은 보안 그룹 규칙 할당량을 약 55개 차지한다(기본 한도 60). `golf-api-sg`에 다른 인바운드 규칙을 추가하지 않는다.
-- 접두사 목록만으로는 "다른 사람의 CloudFront 배포"에서 오는 요청을 막지 못한다. 그래서 CloudFront가 오리진 요청에 비밀 헤더 `X-Origin-Verify: {ORIGIN_VERIFY_SECRET}`을 붙이고, 백엔드는 이 헤더가 맞지 않는 요청을 403으로 거부한다(백엔드 요청 사항).
-- CloudFront → EC2 구간은 HTTP다. 이 구간도 인터넷을 지나므로 평문이다. 1인 포트폴리오 범위에서 수용하고, 도메인을 사면 HTTPS 오리진으로 올린다([002](../../docs/decisions/002-infra-choices.md) 참고).
-- PM이 로컬에서 RDS에 붙어야 하면 SSM 포트 포워딩(`AWS-StartPortForwardingSessionToRemoteHost`)으로 EC2를 경유한다. 보안 그룹을 열지 않는다.
+- 접두사 목록만으로는 "다른 사람의 CloudFront 배포"에서 오는 요청을 막지 못한다. 그래서 `X-Origin-Verify`를 함께 쓴다(2.1절).
+- CloudFront → EC2 구간은 HTTP(평문)다. 1인 포트폴리오 범위에서 수용하고, 도메인을 사면 HTTPS 오리진으로 올린다([002](../../docs/decisions/002-infra-choices.md)).
+- PM이 로컬에서 RDS에 붙어야 하면 SSM 포트 포워딩(`AWS-StartPortForwardingSessionToRemoteHost`)으로 EC2를 경유한다.
 
 ---
 
@@ -147,8 +185,8 @@ flowchart LR
 
 | 누가 | 무엇을 | 대상 |
 |---|---|---|
-| 브라우저 | presigned PUT/GET | `golf-media/uploads/*` |
-| EC2 (백엔드) | presign 발급, HeadObject, 결과 읽기, 삭제 | `golf-media/uploads/*`, `golf-media/results/*` |
+| 브라우저 | presigned PUT/GET | `golf-media/uploads/*`, GET만 `golf-media/references/*/source.*`, `golf-media/results/*/detail.json` |
+| EC2 (백엔드) | presign 발급, HeadObject, 결과 읽기, 삭제 | `golf-media/uploads/*`, `golf-media/references/*`(읽기만), `golf-media/results/*` |
 | EC2 (백엔드) | 메시지 발행 | `golf-analysis-request` |
 | EC2 (백엔드) | 메시지 수신·삭제 | `golf-analysis-result-events` |
 | EC2 (백엔드) | 비밀값 읽기 | SSM `/golf/prod/backend/*` |
@@ -157,30 +195,32 @@ flowchart LR
 | Lambda | 영상·기준 읽기 | `golf-media/uploads/*`, `golf-media/references/*` |
 | Lambda | 결과 쓰기 | `golf-media/results/*` |
 | S3 서비스 | 이벤트 발행 | `golf-analysis-result-events` (큐 정책) |
+| EventBridge Scheduler | EC2·RDS 정지 | `golf-api` 인스턴스, `golf-db` |
 | GitHub Actions | 이미지 푸시, Lambda 갱신, 웹 배포, jar 업로드, EC2 배포 명령 | 5.3절 |
-| PM (로컬) | 기준 시퀀스 업로드 | `golf-media/references/*` |
+| PM (로컬) | 기준 시퀀스·영상 업로드, 개발 모드 시작·정지 | `golf-media/references/*`, EC2·RDS |
 
 ---
 
 ## 5. IAM 권한 (최소 권한)
 
-아래 `{media}` = `arn:aws:s3:::golf-media-{accountId}`, `{acct}` = 계정 ID, 리전 = `ap-northeast-2`.
+아래 `{media}` = `arn:aws:s3:::golf-media-{accountId}`, `{acct}` = 계정 ID, `{region}` = `aws_region` 값.
 
 ### 5.1 EC2 인스턴스 역할 `golf-api-role`
 
 | Sid | Action | Resource | 조건/비고 |
 |---|---|---|---|
 | `UploadsPresignAndHead` | `s3:PutObject`, `s3:GetObject` | `{media}/uploads/*` | presigned PUT/GET은 이 권한으로 실행된다. `HeadObject`는 `s3:GetObject` 권한을 쓴다 |
-| `ResultsRead` | `s3:GetObject` | `{media}/results/*` | 결과 JSON 읽기 |
+| `ReferencesRead` | `s3:GetObject` | `{media}/references/*` | 기준 영상 `source.{ext}` presigned GET 발급·`HeadObject` |
+| `ResultsRead` | `s3:GetObject` | `{media}/results/*` | `result.json`/`error.json` 읽기, `detail.json` presigned GET |
 | `UserDataDelete` | `s3:DeleteObject` | `{media}/uploads/*`, `{media}/results/*` | 사용자 영상·결과 삭제 기능 |
-| `MediaListForClear404` | `s3:ListBucket` | `{media}` | `s3:prefix` 조건 `uploads/*`, `results/*`. 없는 객체에 403 대신 404를 받기 위함 |
+| `MediaList` | `s3:ListBucket` | `{media}` | **조건 없음.** 없는 객체에 `HeadObject`가 403 대신 404를 받기 위함. `s3:prefix` 조건을 붙이면 `HeadObject` 평가 때 이 조건 키가 없어 다시 403이 날 수 있으므로 버킷 단위로 준다(4단계에서 실제 동작 확인) |
 | `SendAnalysisRequest` | `sqs:SendMessage`, `sqs:GetQueueUrl` | `golf-analysis-request` ARN | |
 | `ConsumeResultEvents` | `sqs:ReceiveMessage`, `sqs:DeleteMessage`, `sqs:ChangeMessageVisibility`, `sqs:GetQueueAttributes`, `sqs:GetQueueUrl` | `golf-analysis-result-events` ARN | |
-| `ReadBackendParams` | `ssm:GetParameter`, `ssm:GetParameters`, `ssm:GetParametersByPath` | `arn:aws:ssm:ap-northeast-2:{acct}:parameter/golf/prod/backend/*` | `aws/ssm` AWS 관리형 키는 키 정책이 SSM 경유 복호화를 허용하므로 `kms:Decrypt` 불필요 |
-| `ReadDeployArtifacts` | `s3:GetObject` | `arn:aws:s3:::golf-artifacts-{acct}/backend/*` | 배포 스크립트용 |
-| (관리형 정책) | `AmazonSSMManagedInstanceCore` | — | Session Manager 접속, Run Command 배포 |
+| `ReadBackendParams` | `ssm:GetParameter`, `ssm:GetParameters`, `ssm:GetParametersByPath` | `arn:aws:ssm:{region}:{acct}:parameter/golf/prod/backend/*` | `aws/ssm` 관리형 키라 `kms:Decrypt` 불필요 |
+| `ReadDeployArtifacts` | `s3:GetObject` | `arn:aws:s3:::golf-artifacts-{acct}/backend/*` | 배포 스크립트 |
+| (관리형 정책) | `AmazonSSMManagedInstanceCore` | — | Session Manager, Run Command |
 
-EC2에는 `references/*` 권한이 없다. 기준 시퀀스 키는 DB에 저장된 값을 그대로 SQS 메시지에 넣기만 한다.
+EC2는 `references/*`를 **읽기만** 한다. 기준 시퀀스 키는 DB 값을 SQS 메시지에 넣기만 한다.
 
 ### 5.2 Lambda 실행 역할 `golf-analyzer-role`
 
@@ -188,21 +228,19 @@ EC2에는 `references/*` 권한이 없다. 기준 시퀀스 키는 DB에 저장�
 |---|---|---|---|
 | `ConsumeAnalysisRequest` | `sqs:ReceiveMessage`, `sqs:DeleteMessage`, `sqs:ChangeMessageVisibility`, `sqs:GetQueueAttributes` | `golf-analysis-request` ARN | 이벤트 소스 매핑이 사용 |
 | `ReadInputs` | `s3:GetObject` | `{media}/uploads/*`, `{media}/references/*` | |
-| `WriteResults` | `s3:PutObject` | `{media}/results/*` | |
-| `MediaListForClear404` | `s3:ListBucket` | `{media}` | `s3:prefix` 조건 `uploads/*`, `references/*` |
-| `Logs` | `logs:CreateLogStream`, `logs:PutLogEvents` | `arn:aws:logs:ap-northeast-2:{acct}:log-group:/aws/lambda/golf-analyzer:*` | 로그 그룹은 Terraform이 미리 만든다(보존 기간 지정 위해). `logs:CreateLogGroup`은 주지 않는다 |
+| `WriteResults` | `s3:PutObject` | `{media}/results/*` | `detail.json`, `result.json`, `error.json`, 선택 부속 파일 |
+| `MediaList` | `s3:ListBucket` | `{media}` | 조건 없음(5.1과 같은 이유) |
+| `Logs` | `logs:CreateLogStream`, `logs:PutLogEvents` | `arn:aws:logs:{region}:{acct}:log-group:/aws/lambda/golf-analyzer:*` | 로그 그룹은 Terraform이 미리 만든다(보존 기간 지정). `logs:CreateLogGroup`은 주지 않는다 |
 
-- Lambda는 `results/*`를 **쓸 수만** 있고, `uploads/*`·`references/*`는 **읽을 수만** 있다.
-- Lambda는 메시지의 `video.bucket`, `reference.bucket`이 환경변수 `S3_MEDIA_BUCKET`과 같은지 검사하고 다르면 처리하지 않는다(IAM으로도 막히지만 오류 메시지를 명확히 하기 위함).
-- ECR 이미지 풀 권한: 같은 계정 ECR은 Lambda 서비스가 리포지토리 정책으로 가져간다. Terraform에서 ECR 리포지토리 정책에 `lambda.amazonaws.com`의 `ecr:BatchGetImage`, `ecr:GetDownloadUrlForLayer`를 허용(조건 `aws:sourceArn` = 함수 ARN)한다.
+- Lambda는 `results/*`를 **쓸 수만** 있고(`DeleteObject` 없음), `uploads/*`·`references/*`는 **읽을 수만** 있다.
+- Lambda는 메시지의 `video.bucket`, `reference.bucket`, `output.bucket`이 `S3_MEDIA_BUCKET`과 같은지, `output.prefix`가 `results/{analysisId}/`인지 검사한다([s3-keys.md 2절](../storage/s3-keys.md#분석-요청-메시지와의-관계-outputprefix)).
+- ECR 이미지 풀: ECR 리포지토리 정책에 `lambda.amazonaws.com`의 `ecr:BatchGetImage`, `ecr:GetDownloadUrlForLayer` 허용(조건 `aws:sourceArn` = 함수 ARN).
 
 ### 5.3 GitHub Actions 배포 역할 `golf-ci-deploy-role`
 
 신뢰 정책: 공급자 `token.actions.githubusercontent.com`, 조건
 - `token.actions.githubusercontent.com:aud` = `sts.amazonaws.com`
 - `token.actions.githubusercontent.com:sub` = `repo:{GITHUB_OWNER}/{GITHUB_REPO}:ref:refs/heads/main`
-
-(`main` 브랜치 워크플로만 배포 가능. PR 워크플로는 이 역할을 못 맡는다.)
 
 | Sid | Action | Resource |
 |---|---|---|
@@ -212,17 +250,26 @@ EC2에는 `references/*` 권한이 없다. 기준 시퀀스 키는 DB에 저장�
 | `WebDeploy` | `s3:PutObject`, `s3:DeleteObject`, `s3:ListBucket` | `golf-web-{acct}` 및 `/*` |
 | `CdnInvalidate` | `cloudfront:CreateInvalidation` | 웹 배포 ARN |
 | `ArtifactUpload` | `s3:PutObject` | `golf-artifacts-{acct}/backend/*` |
-| `Ec2Deploy` | `ssm:SendCommand` | 문서 `arn:aws:ssm:ap-northeast-2::document/AWS-RunShellScript` + 인스턴스 ARN(`golf-api`) |
+| `Ec2Deploy` | `ssm:SendCommand` | 문서 `arn:aws:ssm:{region}::document/AWS-RunShellScript` + `golf-api` 인스턴스 ARN |
 | `Ec2DeployStatus` | `ssm:GetCommandInvocation` | `*` |
 
-- Terraform `apply`는 CI에서 하지 않는다. PM이 로컬에서 관리자 권한(MFA)으로 실행한다.
-- CI 역할은 IAM·VPC·RDS를 바꿀 수 없다.
+- Terraform `apply`는 CI에서 하지 않는다. PM이 로컬에서 관리자 권한으로 실행한다. CI 역할은 IAM·VPC·RDS를 바꿀 수 없다.
+- EC2가 정지된 동안 백엔드 배포 워크플로는 실패한다(Run Command 대상 없음). 개발 모드에서는 EC2를 켠 뒤 배포한다.
 
-### 5.4 PM 로컬 작업
-- AI 기준 시퀀스 배치는 PM 로컬에서 PM 자격 증명으로 `references/*`에 업로드한다. 별도 역할을 만들지 않는다.
-- 장기 액세스 키를 만들지 말고 IAM Identity Center(SSO) 또는 `aws login`류의 임시 자격 증명을 권장한다.
+### 5.4 EventBridge Scheduler 역할 `golf-scheduler-role`
 
-### 5.5 리소스 정책
+| Sid | Action | Resource |
+|---|---|---|
+| `StopApi` | `ec2:StopInstances` | `golf-api` 인스턴스 ARN |
+| `StopDb` | `rds:StopDBInstance` | `golf-db` ARN |
+
+신뢰 정책: `scheduler.amazonaws.com`, 조건 `aws:SourceAccount` = `{acct}`. 시작(`StartInstances`, `StartDBInstance`)은 PM이 로컬에서 수동으로 한다.
+
+### 5.5 PM 로컬 작업
+- AI 기준 시퀀스 배치는 PM 자격 증명으로 `references/*`에 업로드한다. 별도 역할을 만들지 않는다.
+- 장기 액세스 키를 만들지 말고 `aws login` 또는 IAM Identity Center(SSO)의 임시 자격 증명을 쓴다. 새 가입 방식 계정은 Identity Center가 자동으로 켜져 있다.
+
+### 5.6 리소스 정책
 - `golf-analysis-result-events` 큐 정책: `s3.amazonaws.com`의 `sqs:SendMessage` 허용, 조건 `aws:SourceArn` = `{media}`, `aws:SourceAccount` = `{acct}`.
 - `golf-web` 버킷 정책: CloudFront 서비스 주체의 `s3:GetObject` 허용, 조건 `AWS:SourceArn` = 웹 배포 ARN.
 - 모든 버킷: `aws:SecureTransport = false` 거부.
@@ -235,13 +282,13 @@ EC2에는 `references/*` 권한이 없다. 기준 시퀀스 키는 DB에 저장�
 
 | 항목 | 값 | 이유 |
 |---|---|---|
-| 유형 | 표준 큐 | FIFO 불필요. 중복 수신은 멱등 처리로 대응 |
-| 가시성 타임아웃 | **1800초 (30분)** | AWS 권장: Lambda 타임아웃의 **6배 이상**. 300초 × 6 = 1800초. 처리 중 메시지가 다른 Lambda에 다시 보이는 것을 막는다 |
+| 유형 | 표준 큐 | FIFO 불필요. 중복 수신은 멱등 처리 |
+| 가시성 타임아웃 | **1800초 (30분)** | AWS 권장: 함수 타임아웃의 **6배 이상**. 300초 × 6. AI 요청(≥ 720초) 충족 |
 | 메시지 보존 | 345600초 (4일) | 기본값 |
-| 수신 대기(롱 폴링) | 20초 | 빈 응답 요청 수를 줄인다 |
+| 수신 대기 | 20초 | |
 | 암호화 | SSE-SQS | 무료 |
-| 재처리 정책 | DLQ `golf-analysis-request-dlq`, **maxReceiveCount = 3** | 일시 오류는 2번 더 시도, 계속 실패하는 메시지는 DLQ로 |
-| DLQ 보존 | 1209600초 (14일) | 원인 분석 기간 |
+| 재처리 정책 | DLQ `golf-analysis-request-dlq`, **maxReceiveCount = 3** | AI 요청과 같다. Lambda도 환경변수 `MAX_RECEIVE_COUNT`로 같은 값을 받는다 |
+| DLQ 보존 | 1209600초 (14일) | |
 
 ### 6.2 결과 이벤트 큐 `golf-analysis-result-events`
 
@@ -249,27 +296,43 @@ EC2에는 `references/*` 권한이 없다. 기준 시퀀스 키는 DB에 저장�
 |---|---|---|
 | 가시성 타임아웃 | 60초 | 백엔드가 S3 읽기 + DB 반영에 쓰는 시간 |
 | 수신 대기 | 20초 | 백엔드 롱 폴링 |
-| 암호화 | **SSE-SQS** | S3 이벤트 알림은 SSE-KMS(`aws/sqs` 관리형 키) 큐로 보낼 수 없다. SSE-SQS는 가능 |
-| 재처리 정책 | DLQ `golf-analysis-result-events-dlq`, maxReceiveCount = 5 | 백엔드 일시 오류(DB 재시작 등) 여유 |
+| 메시지 보존 | 345600초 (4일) | 백엔드(EC2)가 정지돼 있어도 4일 안에 켜면 반영된다 |
+| 암호화 | **SSE-SQS** | S3 이벤트 알림은 `aws/sqs` 관리형 KMS 키 큐로 보낼 수 없다 |
+| 재처리 정책 | DLQ `golf-analysis-result-events-dlq`, maxReceiveCount = 5 | 백엔드 일시 오류 여유 |
 
 ### 6.3 Lambda `golf-analyzer`
 
-| 항목 | 권장값 | 이유 |
+| 항목 | 시작값 | 이유 |
 |---|---|---|
-| 패키지 형식 | 컨테이너 이미지 (ECR) | MediaPipe·OpenCV 의존성이 zip 한도(250MB)를 넘는다. 이미지 한도는 10GB |
-| 아키텍처 | x86_64 | MediaPipe 휠 호환성이 가장 확실. arm64는 AI가 검증하면 전환 가능 |
-| 메모리 | **3008 MB** (잠정) | 메모리에 비례해 vCPU가 할당된다(약 1769MB당 1 vCPU). 프레임별 포즈 추정이 CPU 집약이라 2 vCPU 근처를 준다. AI 측정 후 조정 |
-| 타임아웃 | **300초** (잠정) | 15초 영상(최대 900프레임) 처리 예상치 + 여유. AI 측정 후 조정, 바뀌면 가시성 타임아웃도 6배로 맞춘다 |
-| 임시 스토리지(`/tmp`) | **1024 MB** | 200MB 영상 + 중간 파일. 512MB 초과분 요금은 분석당 $0.0001 미만 |
+| 패키지 형식 | 컨테이너 이미지 (ECR) | MediaPipe 네이티브 라이브러리 때문에 zip 한도(250MB)를 넘는다 |
+| 베이스 이미지 | `public.ecr.aws/lambda/python:3.12` (AI 소유) | AI 요청. 3.11 이미지는 glibc가 낮아 mediapipe 휠 설치 불가 |
+| 아키텍처 | x86_64 | AI가 arm64를 검증하면 전환 가능 |
+| 메모리 | **3008 MB** | 003 D5 시작값. 약 1769MB당 1 vCPU. 2단계 실측 후 조정(AI 추정 2048MB도 후보) |
+| 타임아웃 | **300초** | 003 D5 시작값. 15초 영상 = 30fps 샘플링 최대 약 450프레임(AI). 바뀌면 6.1 가시성 타임아웃과 6.4 스위퍼 값을 같이 바꾼다 |
+| 임시 스토리지(`/tmp`) | **1024 MB** | 200 MiB 영상 + 중간 파일. 512MB 초과분 요금은 분석당 $0.0001 미만 |
 | VPC | 연결 안 함 | NAT·엔드포인트 불필요 ([001](../../docs/decisions/001-analysis-result-delivery.md)) |
-| 이벤트 소스 매핑 | 배치 크기 **1**, 배치 윈도 0, **최대 동시성(`ScalingConfig.MaximumConcurrency`) = 2** | 영상 1개 = 호출 1번. 동시에 최대 2개만 처리 |
-| 예약 동시성 | **설정하지 않음** (계정 한도가 1000 이상이면 2로 설정 가능) | 아래 참고 |
-| 재시도 | SQS 재수신으로 처리 (Lambda 자체 비동기 재시도 아님) | |
-| 로그 형식 | JSON, 로그 그룹 보존 14일 | |
+| 이벤트 소스 매핑 | 배치 크기 **1**, 배치 윈도 0, **최대 동시성 `ScalingConfig.MaximumConcurrency` = 2** | 비용 폭주 방지. 제한에 걸린 메시지는 수신되지 않고 큐에 남으므로 수신 횟수가 늘지 않는다 |
+| 예약 동시성 | 설정하지 않음 | 신규 계정은 계정 동시성 한도가 낮아(10) 예약 동시성을 설정하지 못할 수 있다 |
+| 로그 형식 | JSON, 보존 14일 | |
 
-**비용 폭주 방지에 대해**: 예약 동시성은 "계정의 미예약 동시성이 10 이상 남아야 한다"는 규칙이 있다. 새 계정은 동시 실행 한도가 10으로 시작하는 경우가 있어, 이때는 예약 동시성을 1이라도 설정할 수 없다. 그래서 **이벤트 소스 매핑의 최대 동시성(최솟값 2)** 으로 동시 실행을 제한한다. 이 방식은 제한에 걸린 메시지를 실패로 세지 않고 큐에 남겨 두므로 DLQ로 잘못 넘어가지도 않는다. 계정 한도는 Service Quotas 콘솔의 "Concurrent executions"에서 확인한다.
+**비용 감각**: 3008MB(2.94GB) × 90초 ≈ 264 GB-초/분석. 상시 무료 400,000 GB-초/월이면 월 약 1,500건까지 무료다.
 
-**비용 감각**: 3008MB × 90초 = 약 271 GB-초/분석. 상시 무료 400,000 GB-초/월이면 월 약 1,470건까지 무료다. 하루 수 건이면 사용률 1% 미만이다.
+### 6.4 타임아웃 정합성 (스위퍼 시간 근거)
+
+처리 못 한 실패(크래시·메모리 초과)는 결과 파일이 생기지 않으므로 백엔드 스위퍼만이 `FAILED`로 바꿀 수 있다. 반대로 스위퍼가 너무 일찍 돌면, 재시도로 **나중에 성공한 결과가 이미 `FAILED`가 된 분석에 도착**한다(백엔드는 종료 상태를 바꾸지 않으므로 결과가 버려진다). 그래서 스위퍼 시간은 "마지막 재시도가 끝날 수 있는 가장 늦은 시각"보다 길어야 한다.
+
+| 기호 | 값 |
+|---|---|
+| T (Lambda 타임아웃) | 300초 |
+| V (요청 큐 가시성 타임아웃) | 1800초 |
+| N (maxReceiveCount) | 3 |
+| 마지막 시도의 가장 늦은 종료 | (N − 1) × V + T = 2 × 1800 + 300 = **3900초 (65분)** |
+| 스위퍼 기준 `APP_ANALYSIS_TIMEOUT` | **`PT90M`** (65분 + 큐 대기·이벤트 전달·스위퍼 주기 여유 25분) |
+
+- 기준 시각은 분석 요청 발행 시각(`PROCESSING` 진입)이다.
+- AI가 약속한 동작(마지막 시도에서 `retryable: true` `error.json`, 남은 시간 10초 미만이면 `PROCESSING_TIMEOUT` `error.json`) 덕분에 대부분의 실패는 결과 파일로 온다. 스위퍼는 크래시 대비 안전장치다.
+- 2단계 실측 후 T를 줄이면 V = 6T, 스위퍼 = (N − 1) × V + T + 25분으로 다시 계산한다. 예: T = 120초 → V = 720초 → 스위퍼 ≈ `PT52M`.
+- 백엔드 초안의 기본값 20분은 V(30분)보다 짧아 위 문제가 생기므로 `PT90M`으로 맞춰 달라고 요청한다(cloud-requests.md).
 
 ---
 
@@ -277,51 +340,54 @@ EC2에는 `references/*` 권한이 없다. 기준 시퀀스 키는 DB에 저장�
 
 ### 7.1 백엔드 (EC2, Spring Boot)
 
-systemd 서비스가 `/etc/golf/backend.env`(권한 600, root 소유)를 `EnvironmentFile`로 읽는다. 이 파일은 배포 스크립트가 SSM Parameter Store에서 값을 받아 만든다. 비밀값은 SSM SecureString에만 있고 레포·AMI·user_data에 넣지 않는다.
+systemd 서비스가 `/etc/golf/backend.env`(권한 600, root 소유)를 `EnvironmentFile`로 읽는다. 이 파일은 배포 스크립트가 SSM Parameter Store에서 값을 받아 만든다. 비밀값은 SSM SecureString에만 있고 레포·AMI·user_data에 넣지 않는다. 이름은 백엔드 요청(`APP_` 접두사)을 따른다.
 
-| 이름 | 의미 | SSM 파라미터 | 비밀 |
+| 이름 | 의미 (기본값) | SSM 파라미터 | 비밀 |
 |---|---|---|---|
-| `SPRING_PROFILES_ACTIVE` | 활성 프로필 (`prod`) | — | |
-| `AWS_REGION` | `ap-northeast-2` | — | |
+| `SPRING_PROFILES_ACTIVE` | `prod` | — | |
+| `AWS_REGION` | `aws_region` 값 | — | |
 | `SERVER_PORT` | `8080` | — | |
-| `DB_URL` | JDBC URL (`jdbc:postgresql://{endpoint}:5432/golf`) | `/golf/prod/backend/db-url` | |
+| `DB_URL` | `jdbc:postgresql://{endpoint}:5432/golf` | `/golf/prod/backend/db-url` | |
 | `DB_USERNAME` | DB 사용자 | `/golf/prod/backend/db-username` | |
 | `DB_PASSWORD` | DB 비밀번호 | `/golf/prod/backend/db-password` | ✔ SecureString |
-| `S3_MEDIA_BUCKET` | 미디어 버킷 이름 | `/golf/prod/backend/s3-media-bucket` | |
-| `S3_PRESIGN_PUT_EXPIRES_SECONDS` | presigned PUT 만료 (`900`) | — | |
-| `S3_PRESIGN_GET_EXPIRES_SECONDS` | presigned GET 만료 (`3600`) | — | |
-| `UPLOAD_MAX_BYTES` | 업로드 최대 크기 (`209715200`) | — | |
-| `SQS_ANALYSIS_REQUEST_QUEUE_URL` | 분석 요청 큐 URL | `/golf/prod/backend/sqs-analysis-request-url` | |
-| `SQS_ANALYSIS_RESULT_EVENTS_QUEUE_URL` | 결과 이벤트 큐 URL | `/golf/prod/backend/sqs-analysis-result-events-url` | |
-| `ANALYSIS_TIMEOUT_MINUTES` | PROCESSING이 이 시간을 넘으면 FAILED 처리 (`120`) | — | |
-| `ORIGIN_VERIFY_SECRET` | CloudFront가 붙이는 `X-Origin-Verify` 헤더 값 | `/golf/prod/backend/origin-verify-secret` | ✔ SecureString |
-| `APP_CORS_ALLOWED_ORIGINS` | 로컬 개발용 허용 출처 (운영은 같은 출처라 비움) | — | |
-| `JAVA_TOOL_OPTIONS` | JVM 옵션 (`-Xms256m -Xmx512m -XX:+UseSerialGC` 권장) | — | |
+| `APP_API_KEY` | 프론트 → 백엔드 고정 API 키(`X-API-Key`) | `/golf/prod/backend/api-key` | ✔ SecureString |
+| `APP_ORIGIN_VERIFY_SECRET` | CloudFront가 붙이는 `X-Origin-Verify` 값 | `/golf/prod/backend/origin-verify-secret` | ✔ SecureString |
+| `APP_S3_BUCKET` | 미디어 버킷 이름 | `/golf/prod/backend/s3-media-bucket` | |
+| `APP_S3_PRESIGN_PUT_TTL` | 업로드 URL 만료 (`PT15M`) | — | |
+| `APP_S3_PRESIGN_VIDEO_GET_TTL` | 영상(내 영상·기준 영상) URL 만료 (`PT1H`) | — | |
+| `APP_S3_PRESIGN_RESULT_GET_TTL` | `detail.json` URL 만료 (`PT10M`) | — | |
+| `APP_UPLOAD_MAX_BYTES` | 업로드 최대 크기 (`209715200`) | — | |
+| `APP_SQS_ANALYSIS_REQUEST_QUEUE_URL` | 분석 요청 큐 URL | `/golf/prod/backend/sqs-analysis-request-url` | |
+| `APP_SQS_ANALYSIS_RESULT_EVENTS_QUEUE_URL` | 결과 이벤트 큐 URL | `/golf/prod/backend/sqs-analysis-result-events-url` | |
+| `APP_ANALYSIS_TIMEOUT` | 스위퍼 기준 (ISO-8601, `PT90M`, 6.4절) | — | |
+| `APP_CORS_ALLOWED_ORIGINS` | 로컬 개발용 허용 출처. 운영은 같은 출처라 **비움** | — | |
+| `JAVA_TOOL_OPTIONS` | `-Xms256m -Xmx384m -XX:+UseSerialGC -XX:MaxMetaspaceSize=128m` (백엔드 제안) | — | |
 
-AWS 자격 증명 환경변수(`AWS_ACCESS_KEY_ID` 등)는 **설정하지 않는다.** SDK 기본 자격 증명 체인이 EC2 인스턴스 역할을 자동으로 쓴다.
+AWS 자격 증명 환경변수는 **설정하지 않는다.** SDK 기본 체인이 EC2 인스턴스 역할을 쓴다. 기간 값은 Spring `Duration` 바인딩을 위해 ISO-8601로 통일했다.
 
 ### 7.2 Lambda (`golf-analyzer`)
 
-| 이름 | 의미 |
-|---|---|
-| `S3_MEDIA_BUCKET` | 미디어 버킷 이름. 메시지의 bucket과 일치 검사용 |
-| `MAX_VIDEO_BYTES` | `209715200` |
-| `MAX_VIDEO_SECONDS` | `20` (5~15초 가정 + 여유) |
-| `LOG_LEVEL` | `INFO` |
+| 이름 | 값 | 의미 |
+|---|---|---|
+| `S3_MEDIA_BUCKET` | 미디어 버킷 이름 | 메시지의 `bucket` 일치 검사용. 결과 위치는 메시지 `output.prefix`를 따른다 |
+| `MAX_VIDEO_BYTES` | `209715200` | 영상 최대 크기(200 MiB) |
+| `MAX_VIDEO_SECONDS` | `15` | 영상 최대 길이(초). 초과 시 `VIDEO_TOO_LONG` |
+| `MAX_RECEIVE_COUNT` | `3` | 6.1 redrive `maxReceiveCount`와 같은 값. Terraform에서 같은 변수로 넣어 어긋나지 않게 한다 |
+| `LOG_LEVEL` | `INFO` | |
 
-`AWS_REGION`, `AWS_LAMBDA_FUNCTION_NAME` 등은 Lambda가 자동으로 넣는 예약 변수라 설정하지 않는다. 모델 파일 경로 등 이미지 내부 설정은 AI가 Dockerfile에서 정한다.
+`AWS_REGION` 등 Lambda 예약 변수는 설정하지 않는다. 모델 경로 등 이미지 내부 설정은 AI가 Dockerfile에서 정한다.
 
 ### 7.3 프론트 (빌드 시점)
 
 | 이름 | 의미 |
 |---|---|
-| `VITE_API_BASE_URL` | 운영 `/api` (CloudFront 같은 출처), 로컬 `http://localhost:8080/api` |
+| `VITE_API_BASE_URL` | 운영 `/api/v1` (CloudFront 같은 출처), 로컬 `http://localhost:8080/api/v1` |
 
 ### 7.4 GitHub Actions (리포지토리 Variables, 비밀 아님)
 
 | 이름 | 의미 |
 |---|---|
-| `AWS_REGION` | `ap-northeast-2` |
+| `AWS_REGION` | `aws_region` 값 |
 | `AWS_DEPLOY_ROLE_ARN` | `golf-ci-deploy-role` ARN |
 | `ECR_REPOSITORY` | `golf-analyzer` |
 | `LAMBDA_FUNCTION_NAME` | `golf-analyzer` |
@@ -339,19 +405,17 @@ OIDC를 쓰므로 GitHub Secrets에 AWS 키를 저장하지 않는다.
 | 로그 | 위치 | 보존 |
 |---|---|---|
 | Lambda | CloudWatch `/aws/lambda/golf-analyzer` | **14일** |
-| 백엔드 애플리케이션 | EC2 journald (`journalctl -u golf-api`), `SystemMaxUse=200M` | 디스크 용량 한도 내 |
-| RDS | 내보내지 않음 | — |
-| CloudFront 접근 로그 | 끔 | — |
-| VPC Flow Logs | 끔 | — |
+| 백엔드 | EC2 journald, `SystemMaxUse=200M` | 디스크 한도 내 |
+| RDS, CloudFront 접근 로그, VPC Flow Logs | 끔 | — |
 
-- 백엔드 로그를 CloudWatch로 보내지 않는다(CloudWatch 에이전트가 t3.micro 메모리를 쓰고, 수집량이 프리티어 5GB를 잡아먹는다). 필요해지면 그때 추가한다.
-- Lambda는 프레임마다 로그를 찍지 않는다(AI 요청 사항). 분석 1건당 수 KB 수준이면 월 5GB 무료 수집 한도에 한참 못 미친다.
+- 백엔드 로그를 CloudWatch로 보내지 않는다(에이전트가 t3.micro 메모리를 쓰고 무료 수집 5GB를 잡아먹는다).
+- Lambda는 프레임마다 로그를 찍지 않는다(단계별 1줄 JSON).
 
 ---
 
 ## 9. 알람과 비용 알림
 
-### CloudWatch 알람 (상시 무료 10개 중 3개 사용) → SNS `golf-alerts` → 이메일
+### CloudWatch 알람 (상시 무료 10개 중 3개) → SNS `golf-alerts` → 이메일
 
 | 알람 | 지표 | 조건 |
 |---|---|---|
@@ -359,17 +423,16 @@ OIDC를 쓰므로 GitHub Secrets에 AWS 키를 저장하지 않는다.
 | `golf-result-events-dlq-not-empty` | `ApproximateNumberOfMessagesVisible` (result-events DLQ) | ≥ 1, 5분 |
 | `golf-analyzer-errors` | Lambda `Errors` | ≥ 1, 5분 합계 |
 
-### AWS Budgets
+### AWS Budgets (모두 알림만, 무료)
 
-| 예산 | 기준 | 한도 | 알림 |
-|---|---|---|---|
-| `golf-net-cost` | 월 비용, **크레딧 반영 후**(실제 청구액) | $1 | 실제 100%, 예측 100% |
-| `golf-gross-cost` | 월 비용, **크레딧 제외 안 함 = 크레딧 차감 전 금액**(고급 옵션 → 요금 유형에서 "크레딧" 해제) | $40 | 실제 50%·80%·100% |
+| 예산 | 기간 | 금액 | 비용 기준 | 알림 |
+|---|---|---|---|---|
+| `golf-credit-burn` | **사용자 지정 기간**: 설정일 ~ 크레딧 만료일 | 설정 시점 크레딧 잔액(예: $200) | **크레딧 차감 전**(요금 유형에서 "크레딧" 제외) | 실제 **25 / 50 / 75 / 90%**, 예측 100% |
+| `golf-monthly-gross` | 월 | 상시 모드 $40 / 개발 모드 $15 | 크레딧 차감 전 | 실제 80·100%, 예측 100% |
+| `golf-net-cost` | 월 | $1 | 크레딧 반영 후(실제 청구액) | 실제 100% |
 
-- `golf-net-cost`는 "실제로 돈이 나가기 시작했다"를 알려 준다.
-- `golf-gross-cost`는 크레딧을 얼마나 빨리 소모하는지 본다(신규 계정 크레딧 플랜일 때 특히 중요).
-- 추가로 결제 콘솔 → 결제 기본 설정에서 **"프리 티어 사용 알림 받기"** 를 켠다.
-- 세부 금액과 근거는 [infra/docs/free-tier-budget.md](../../infra/docs/free-tier-budget.md).
+- 세부 근거, 무료/유료 플랜 차이, 크레딧 소진 예상, 운영 모드, teardown 체크리스트는 [infra/docs/free-tier-budget.md](../../infra/docs/free-tier-budget.md).
+- 새 가입 방식 계정을 유료 플랜으로 바꾼 경우 spend limit을 추가로 둘 수 있다(같은 문서 6절). spend limit의 "유휴 리소스 일시 중지"는 켜지 않는다(이 EC2는 CPU 5% 미만이 흔해 유휴로 판정될 수 있다).
 
 ---
 
@@ -377,16 +440,20 @@ OIDC를 쓰므로 GitHub Secrets에 AWS 키를 저장하지 않는다.
 
 | 쓰지 않음 | 이유 / 대체 |
 |---|---|
-| NAT Gateway | 월 약 $43. 필요 없음 |
-| ALB | 월 약 $16~20 + 퍼블릭 IPv4 2개 이상. CloudFront가 앞단 역할 |
+| NAT Gateway | 월 약 $43 |
+| ALB | 월 약 $16~20 + 퍼블릭 IPv4 2개 이상. CloudFront가 앞단 |
 | Multi-AZ RDS, Auto Scaling | 1인용 |
 | Secrets Manager | 비밀당 월 $0.40. SSM SecureString으로 대체 |
 | 고객 관리형 KMS 키 | 월 $1/키. SSE-S3, SSE-SQS로 대체 |
-| Route 53 | 도메인 없이 `*.cloudfront.net` 사용. 도메인 도입 시 호스팅 영역 월 $0.50 |
-| VPC 인터페이스 엔드포인트 | 서울 기준 엔드포인트·AZ당 시간당 약 $0.013(월 약 $9.5) |
+| Route 53 | 도메인 없이 `*.cloudfront.net`. 도메인 도입 시 호스팅 영역 월 $0.50 |
+| VPC 인터페이스 엔드포인트 | 엔드포인트·AZ당 월 약 $9.5 |
+| Lambda 처리 시작 알림(`status.json`) | 003 D5 |
+| 백엔드 S3 주기 폴링 | 001 채택 안 함 |
+| Lambda 콜백 API(B안) 관련 환경변수 | 001에서 B안 미채택 |
 
 ## 변경 이력
 
 | 버전 | 날짜 | 내용 |
 |---|---|---|
 | 0.1.0 | 2026-12-01 | 초안 |
+| 0.2.0 | 2026-12-21 | 003 PM 결정 반영. 0절 계정 유형·리전 추가(새 가입 방식은 시드니 고정), 리전을 변수화(D4). CloudFront `/api/*` 설정과 `X-Origin-Verify` 생성·전달·교체 절차 명시(D5). ECR 수명주기 최근 2개(D5). Lambda 시작값 3008MB/300초/`/tmp` 1024MB 유지, 15초=450프레임으로 정정, `MAX_RECEIVE_COUNT` 추가, `MAX_VIDEO_SECONDS` 20→15(D3·D5). 6.4 타임아웃 정합성 추가, 스위퍼 120분→`PT90M`(D1). 백엔드 환경변수를 `APP_` 이름으로 통일하고 `APP_API_KEY`·presign TTL 분리 추가. EC2 역할에 `references/*` 읽기 추가, `s3:ListBucket` prefix 조건 제거. RDS PostgreSQL 16, EC2 gp3 20→12GB, JVM 옵션 백엔드 제안값, EventBridge Scheduler 야간 정지·Scheduler 역할 추가. Budgets를 크레딧 소진 단계(25/50/75/90%) 중심으로 재구성 |
