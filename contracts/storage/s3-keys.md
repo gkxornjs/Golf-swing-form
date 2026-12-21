@@ -1,7 +1,7 @@
 ```
 status: draft
 owner: cloud
-version: 0.2.0
+version: 0.2.1
 ```
 
 # S3 버킷·키 규칙
@@ -65,9 +65,9 @@ version: 0.2.0
 ### 쓰기 순서와 멱등 (중요)
 1. **성공**: `detail.json`(및 선택 부속 파일)을 먼저 모두 쓰고, `result.json`을 **마지막에** 쓴다. 이벤트를 받은 백엔드가 상세 파일을 읽을 때 아직 없는 상황을 막는다.
 2. **처리된 실패**(포즈 검출 실패, `VIDEO_TOO_LONG` 등): `error.json`만 쓴다. `result.json`은 쓰지 않는다.
-3. **처리 못 한 실패**(크래시, 메모리 초과): 아무것도 쓰지 않는다. SQS 재시도 후 DLQ로 가고, 백엔드 타임아웃 스위퍼가 `FAILED`로 바꾼다 ([architecture.md 6.4절](../infra/architecture.md#64-타임아웃-정합성-스위퍼-시간-근거)).
+3. **처리 못 한 실패**(크래시, 메모리 초과): 아무것도 쓰지 않는다. SQS 재시도 후 DLQ로 가고, 백엔드 타임아웃 스위퍼(`APP_ANALYSIS_TIMEOUT` = `PT120M`)가 `FAILED`로 바꾼다 ([architecture.md 6.4절](../infra/architecture.md#64-타임아웃-정합성-스위퍼-시간-근거)).
 4. 같은 `analysisId`로 다시 실행되면 같은 키를 덮어쓴다. 덮어쓰기도 `ObjectCreated` 이벤트를 다시 만들므로 백엔드 반영은 멱등이어야 한다.
-5. (방어 규칙) SQS 중복 전달로 드물게 같은 폴더에 `result.json`과 `error.json`이 함께 생길 수 있다. 이때는 **`result.json`이 우선**이다. 백엔드는 이미 `COMPLETED`인 분석의 `error.json` 이벤트를 무시한다.
+5. (우선순위 규칙) 일시 오류의 마지막 시도와 SQS 중복 전달이 겹치면 드물게 같은 폴더에 `result.json`과 `error.json`이 함께 생기고, 이벤트 도착 순서도 보장되지 않는다. 규칙: **`result.json`(COMPLETED)이 항상 우선. 이미 FAILED여도 result.json이 오면 COMPLETED로 덮어쓴다. COMPLETED인 작업에 error.json이 와도 무시.** (백엔드 구현: [erd.md 설계 결정 2](../db/erd.md))
 
 ---
 
@@ -110,7 +110,7 @@ version: 0.2.0
 ### 크기 제한을 강제하는 방법
 presigned **PUT**은 그 자체로 최대 크기를 강제하지 못한다(presigned POST의 `content-length-range` 같은 조건이 없다). 또 AWS SDK for Java v2에는 presigned POST 생성 기능이 없다. 그래서 다음처럼 한다.
 
-1. 프론트는 presign 요청 시 `contentType`과 파일 바이트 수(OpenAPI 필드 `fileSizeBytes`)를 보낸다.
+1. 프론트는 presign 요청 시 `contentType`과 파일 바이트 수(OpenAPI 필드 `contentLength`)를 보낸다.
 2. 백엔드는 `contentType`이 허용 목록에 있고 크기가 `≤ 209,715,200`인지 검사한 뒤, `PutObjectRequest`에 `contentType`과 `contentLength`를 지정해 서명한다. 서명된 크기와 다른 크기로 PUT하면 S3가 `403 SignatureDoesNotMatch`로 거부한다.
 3. 확장자는 `contentType`에서 정한다: `video/mp4` → `mp4`, `video/quicktime` → `mov`.
 4. 분석 요청을 받으면 백엔드가 `HeadObject`로 객체 존재와 `ContentLength`를 다시 확인한 뒤 분석 요청을 발행한다.
@@ -214,3 +214,4 @@ presigned **PUT**은 그 자체로 최대 크기를 강제하지 못한다(presi
 |---|---|---|
 | 0.1.0 | 2026-12-01 | 초안 |
 | 0.2.0 | 2026-12-21 | 003 PM 결정 반영. 001 accepted 전제로 정리(D1). `detail.json` 키 명시, `error.json` 유지, `status.json` 미사용 명시, 요청 메시지 `output{bucket,prefix}`와의 관계·prefix 검증 추가(D2). 업로드 제한 표(200 MiB·mp4/quicktime·15초는 Lambda 검사) 및 `/tmp`·수명주기 정합성 확인(D3). 기준 영상 키 `source.{ext}`를 나란히 보기 용도로 확정(D5). presigned GET 만료를 용도별로 분리(영상 3600초, `detail.json` 600초). `result.json`/`error.json` 공존 시 우선순위 규칙 추가. CORS에 `Range` 관련 헤더 추가. 리전을 Terraform 변수로 |
+| 0.2.1 | 2026-12-21 | **0.2.1 정합성 조정**(오케스트레이터). `result.json`/`error.json` 공존 규칙을 erd.md·architecture.md와 같은 문장으로 통일("`result.json` 항상 우선, FAILED여도 덮어씀, COMPLETED에 온 `error.json` 무시"). 스위퍼 값 `PT120M` 표기. presign 요청 필드명 `fileSizeBytes` → `contentLength`(OpenAPI 0.2.0과 일치) |

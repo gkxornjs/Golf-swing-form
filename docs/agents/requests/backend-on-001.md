@@ -7,7 +7,7 @@
 > - PM이 **A안 중 "S3 이벤트 → SQS 결과 큐 → 백엔드 롱 폴링"**(이 문서의 A-2, 클라우드 문서의 A-1)을 택했다. 이 문서가 선호한 **S3 주기 폴링(이 문서의 A-1)은 채택되지 않았다.** 아래 "A-1 동작 상세"는 기록으로만 남기며 구현하지 않는다.
 > - 실패는 `result.json`의 `status: FAILED`가 아니라 **`results/{analysisId}/error.json` 별도 파일**이다. 메시지 `output`은 `{ bucket, prefix }`로 바뀌었다.
 > - `status.json`(처리 시작 알림)은 두지 않는다. `PROCESSING` = 백엔드가 SQS에 발행함.
-> - 타임아웃 기본값은 20분이 아니라 **120분**(`ANALYSIS_TIMEOUT_MINUTES`, 기준 `published_at`)이다. 분석 요청 큐 가시성 타임아웃 1800초 × maxReceiveCount 3을 고려한 값.
+> - 타임아웃 기본값은 20분이 아니라 **120분**(`APP_ANALYSIS_TIMEOUT` = `PT120M`, 기준 `published_at`, 계약 0.2.1)이다. 늦게 온 `result.json`은 이미 FAILED여도 COMPLETED로 덮어쓴다(아래 "종료 상태는 다시 바뀌지 않는다" 전제는 이 예외로 수정됨). 분석 요청 큐 가시성 타임아웃 1800초 × maxReceiveCount 3을 고려한 값.
 > - 확정된 동작은 `contracts/db/erd.md` 0.2.0 "결과 반영" 절이 기준이다.
 
 ## 전제

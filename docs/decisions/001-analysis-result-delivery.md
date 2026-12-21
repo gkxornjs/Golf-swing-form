@@ -15,7 +15,7 @@
 | 결과 전달 | S3 이벤트(`results/` prefix, suffix `result.json`·`error.json`) → SQS 결과 큐 → 백엔드 롱 폴링. 반영은 `analysisId` 기준 멱등 | 003 D1 |
 | Lambda 위치 | VPC 밖. DB·백엔드에 직접 접근하지 않는다 | 003 D1 |
 | 백엔드 S3 주기 폴링 (A-2, 백엔드 의견서의 "A-1") | **채택 안 함** | 003 D1 |
-| 타임아웃 스위퍼 | **둔다.** `PROCESSING`이 `APP_ANALYSIS_TIMEOUT`(**`PT90M`**)을 넘으면 `FAILED`. 시간 근거는 아래 "스위퍼 시간 재확인" | 003 D1 |
+| 타임아웃 스위퍼 | **둔다.** `PROCESSING`이 `APP_ANALYSIS_TIMEOUT`(**`PT120M`**, 계약 0.2.1에서 90분 → 120분 통일)을 넘으면 `FAILED`. 시간 근거는 아래 "스위퍼 시간 재확인" | 003 D1 |
 | 성공 결과 | `detail.json`을 먼저, `result.json`을 **마지막에** 쓴다 | 003 D2 |
 | 처리된 실패 | `error.json`만 쓴다(`result.json` 없음). 스키마는 AI 소유 `analysis-error.schema.json` | 003 D2 |
 | 처리 못 한 실패 | SQS 재시도 → DLQ, 백엔드 스위퍼가 `FAILED` 처리 | 003 D2 |
@@ -29,8 +29,8 @@
 
 - Lambda 타임아웃 T = 300초, 요청 큐 가시성 타임아웃 V = 1800초(6T), maxReceiveCount N = 3
 - 재시도 중 마지막 시도가 끝날 수 있는 가장 늦은 시각 = (N − 1) × V + T = **65분**
-- 스위퍼가 이보다 빠르면 나중에 성공한 결과가 이미 `FAILED`인 분석에 도착해 버려진다(백엔드는 종료 상태를 바꾸지 않는다).
-- 따라서 **`PT90M`**(65분 + 여유 25분). 백엔드 초안의 20분은 V보다 짧아 맞지 않는다. 120분도 동작은 하지만 크래시 시 사용자가 "분석중"을 더 오래 보게 되므로 줄였다.
+- 결정 당시에는 스위퍼가 이보다 빠르면 늦게 성공한 결과가 버려진다고 보고 **`PT90M`**(65분 + 여유 25분)으로 정했다.
+- **계약 0.2.1 정합성 조정에서 `PT120M`(120분)으로 통일**했다. 근거: 메시지가 DLQ로 가는 최악 시각 N × V = 90분 + 여유 30분(백엔드 근거가 더 보수적). 또 결과 우선순위 규칙(`result.json`(COMPLETED)이 항상 우선. 이미 FAILED여도 result.json이 오면 COMPLETED로 덮어쓴다. COMPLETED인 작업에 error.json이 와도 무시) 덕분에 스위퍼가 먼저 돌아도 늦은 성공 결과는 살아남는다. 백엔드 초안의 20분은 V보다 짧아 맞지 않는다.
 - 2단계 실측으로 T가 바뀌면 V = 6T, 스위퍼 = (N − 1) × V + T + 25분으로 다시 정한다.
 
 ### 결과 큐 이벤트 설정 (유지)
@@ -96,7 +96,7 @@ Lambda를 프라이빗 서브넷에 연결하고 RDS에 `INSERT`/`UPDATE`한다.
 
 1. **처리된 실패**(포즈 검출 실패, 잘못된 영상 등): Lambda가 `results/{analysisId}/error.json`을 쓰고 정상 종료한다. 이 파일도 이벤트를 발생시켜 백엔드가 FAILED로 바꾼다. 재시도하지 않는다.
 2. **처리되지 않은 실패**(타임아웃, 메모리 부족, 크래시): SQS가 최대 3번 재전달하고, 그래도 실패하면 요청 DLQ로 간다(CloudWatch 알람 → 이메일). 백엔드는 **타임아웃 스위퍼**로 PROCESSING 상태가 기준 시간을 넘은 분석을 FAILED로 바꾼다.
-   - (제안 당시 120분 → 결정 시 `PT90M`으로 재계산. 위 "스위퍼 시간 재확인" 참고)
+   - (제안 당시 120분 → 결정 시 `PT90M` → 계약 0.2.1에서 `PT120M`으로 통일. 위 "스위퍼 시간 재확인" 참고)
 
 (결정 시 정리) A-2는 대체 수단으로도 두지 않는다. 로컬에서는 LocalStack의 S3 → SQS 알림을 쓰거나, 테스트에서 결과 큐에 S3 이벤트 형식 메시지를 직접 넣는다.
 
@@ -111,10 +111,10 @@ Lambda를 프라이빗 서브넷에 연결하고 RDS에 `INSERT`/`UPDATE`한다.
 ### 남는 위험
 - 백엔드는 상태를 "Lambda가 처리를 시작함"으로 정확히 바꿀 수 없다(Lambda가 DB를 모름). → 003 D5에서 `PROCESSING` = "분석 요청 발행됨"으로 확정.
 - S3 이벤트는 "최소 1회" 전달이라 드물게 중복된다. 백엔드 반영은 `analysisId` 기준 멱등이어야 한다.
-- SQS 중복 전달로 같은 폴더에 `result.json`과 `error.json`이 함께 생길 수 있다(드묾). `result.json`이 우선한다([s3-keys.md 2절](../../contracts/storage/s3-keys.md#쓰기-순서와-멱등-중요)).
+- SQS 중복 전달로 같은 폴더에 `result.json`과 `error.json`이 함께 생길 수 있다(드묾). `result.json`(COMPLETED)이 항상 우선하며, 이미 FAILED여도 덮어쓰고 COMPLETED에 온 `error.json`은 무시한다([s3-keys.md 2절](../../contracts/storage/s3-keys.md#쓰기-순서와-멱등-중요)).
 
 ## 이 결정으로 바뀐 곳
 - `contracts/storage/s3-keys.md` 0.2.0 — `detail.json`·`error.json`·`output.prefix`·`status.json` 미사용
 - `contracts/infra/architecture.md` 0.2.0 — 6.4 타임아웃 정합성, 환경변수 `APP_ANALYSIS_TIMEOUT`
-- 백엔드 결과 수신부(결과 큐 리스너, 스위퍼 `PT90M`), 요청 메시지 `output{bucket,prefix}`
+- 백엔드 결과 수신부(결과 큐 리스너, 스위퍼 `PT120M`), 요청 메시지 `output{bucket,prefix}`
 - AI 핸들러의 실패 처리(`error.json`), 결과 위치를 `output.prefix`에서 읽기

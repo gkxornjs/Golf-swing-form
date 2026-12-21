@@ -1,7 +1,7 @@
 ```
 status: draft
 owner: backend
-version: 0.2.0
+version: 0.2.1
 ```
 
 # DB 스키마 (ERD)
@@ -21,7 +21,7 @@ version: 0.2.0
 | 시간 | `timestamptz`, UTC 저장 |
 | enum | `varchar(32)` 이하 + `CHECK (col IN (...))`. PostgreSQL native enum은 변경이 번거로워 쓰지 않는다 |
 | 감사 컬럼 | `created_at`(필수), 변경되는 테이블만 `updated_at` |
-| S3 위치 | **키만 저장**하고 버킷 이름은 환경변수 `S3_MEDIA_BUCKET`(architecture.md 7.1)으로 관리. 데이터 버킷은 `golf-media-{accountId}` 하나(s3-keys.md 1절) |
+| S3 위치 | **키만 저장**하고 버킷 이름은 환경변수 `APP_S3_BUCKET`(architecture.md 7.1, Lambda의 `S3_MEDIA_BUCKET`과 같은 값)으로 관리. 데이터 버킷은 `golf-media-{accountId}` 하나(s3-keys.md 1절) |
 
 ## ERD
 
@@ -123,11 +123,14 @@ erDiagram
 |---|---|---|
 | `PENDING` | 분석 레코드를 만들었고 SQS 발행이 아직 끝나지 않음. 정상이면 수십 ms만 머문다 | `POST /videos/{videoId}/analyses`에서 행 생성·커밋 |
 | `PROCESSING` | **백엔드가 SQS에 분석 요청을 발행함**(큐 대기 + Lambda 처리 중을 구분하지 않는다. Lambda의 처리 시작 알림 `status.json`은 없다) | `SendMessage` 성공 직후 `published_at`·`sqs_message_id`와 함께 갱신 |
-| `COMPLETED` | `result.json` 이벤트를 반영함 | 결과 큐 소비 |
+| `COMPLETED` | `result.json` 이벤트를 반영함 | 결과 큐 소비 (이미 `FAILED`여도 `result.json`이 오면 이 상태로 바뀐다) |
 | `FAILED` | `error.json` 이벤트를 반영했거나, 백엔드가 실패로 판정함(발행 실패, 타임아웃, 결과 파일 불량) | 결과 큐 소비 / 발행 실패 / 스위퍼 |
 
-허용 전이: `PENDING → PROCESSING → COMPLETED|FAILED`, `PENDING → COMPLETED|FAILED`(발행 직후 갱신이 커밋되기 전에 결과가 도착한 경우·발행 실패).
-종료 상태는 바꾸지 않는다. **예외는 하나**: `FAILED`이면서 `failure_code = 'ANALYSIS_TIMEOUT'`(백엔드 추정 실패)인 작업에 늦게 `result.json`/`error.json`이 오면 그 결과로 덮어쓴다(실제 결과가 추정보다 우선).
+허용 전이: `PENDING → PROCESSING → COMPLETED|FAILED`, `PENDING → COMPLETED|FAILED`(발행 직후 갱신이 커밋되기 전에 결과가 도착한 경우·발행 실패), **`FAILED → COMPLETED`**(아래 규칙).
+
+**결과 우선순위 규칙(s3-keys.md 2절·architecture.md와 같은 문장)**: **`result.json`(COMPLETED)이 항상 우선한다. 이미 `FAILED`여도 `result.json`이 오면 `COMPLETED`로 덮어쓴다. `COMPLETED`인 작업에 `error.json`이 와도 무시한다.**
+- `FAILED`의 원인(`error.json`, `ANALYSIS_TIMEOUT`, `QUEUE_PUBLISH_FAILED`, `RESULT_INVALID`)과 관계없이 같다. `FAILED → COMPLETED`로 바꿀 때 `failure_code`·`failure_message`·`failure_retryable`을 NULL로 지운다(아래 CHECK 제약).
+- 그 밖에는 종료 상태를 바꾸지 않는다: `COMPLETED`에 `result.json`이 다시 오면 무시(같은 analysisId 재실행은 같은 내용), `FAILED`에 `error.json`이 와도 무시(처음 기록한 실패 사유 유지).
 
 ### 3. 분석 결과: `result.json` 전체를 DB(JSONB)에, `detail.json`은 S3 참조
 - AI 계약에서 결과가 두 파일로 나뉜다: `results/{analysisId}/result.json`(상태·요약·경고, 약 10KB), `results/{analysisId}/detail.json`(프레임별 데이터, 90~270KB, `result.json.detailRef.key`가 가리킴).
@@ -226,9 +229,9 @@ erDiagram
 | video_id | uuid | NOT NULL, FK → swing_video ON DELETE CASCADE | |
 | reference_swing_id | uuid | NOT NULL, FK → reference_swing ON DELETE RESTRICT | |
 | status | varchar(16) | NOT NULL, CHECK IN ('PENDING','PROCESSING','COMPLETED','FAILED') | 의미는 설계 결정 2 |
-| failure_code | varchar(64) | NULL | FAILED 사유 코드. `error.json`의 에러 코드(AI 소유 목록) 또는 백엔드 코드 `ANALYSIS_TIMEOUT`, `QUEUE_PUBLISH_FAILED`, `RESULT_INVALID`. AI가 코드를 추가해도 마이그레이션이 필요 없도록 CHECK를 두지 않는다 |
-| failure_message | varchar(1000) | NULL | 사용자 표시용 한국어 메시지(`error.json`의 메시지 그대로, 1000자 초과분은 잘라 저장) |
-| failure_retryable | boolean | NULL | 같은 영상으로 다시 요청하면 성공 가능성이 있는지(`error.json`의 `retryable`). 백엔드 코드: `ANALYSIS_TIMEOUT`·`QUEUE_PUBLISH_FAILED` = true, `RESULT_INVALID` = false |
+| failure_code | varchar(64) | NULL | FAILED 사유 코드. `error.json`의 `errorCode`(AI 소유 `analysis-error.schema.json` `$defs/errorCode` 14개) 또는 백엔드 전용 코드 `ANALYSIS_TIMEOUT`, `QUEUE_PUBLISH_FAILED`, `RESULT_INVALID`. AI가 코드를 추가해도 마이그레이션이 필요 없도록 CHECK를 두지 않는다 |
+| failure_message | varchar(500) | NULL | 사용자 표시용 한국어 메시지(`error.json`의 `message` 그대로 — AI 스키마가 500자 이내로 보장. 초과분은 방어적으로 잘라 저장) |
+| failure_retryable | boolean | NULL | 같은 영상으로 다시 요청하면 성공 가능성이 있는지(`error.json`의 최상위 `retryable`). 백엔드 코드: `ANALYSIS_TIMEOUT`·`QUEUE_PUBLISH_FAILED` = true, `RESULT_INVALID` = false |
 | sqs_message_id | varchar(128) | NULL | SQS 발행 응답의 MessageId(추적용) |
 | requested_at | timestamptz | NOT NULL | 생성 시각. SQS 메시지 `requestedAt`과 같은 값 |
 | published_at | timestamptz | NULL | SQS 발행 성공 시각 = `PROCESSING` 진입 시각. 타임아웃 스위퍼 기준 |
@@ -255,52 +258,52 @@ erDiagram
 | overall_score | numeric(5,2) | NULL | `summary.overallScore`(0~100). 목록 표시용 |
 | result_json | jsonb | NOT NULL | `result.json` 원문 전체(약 10KB). 64KB를 넘으면 거부하지 않고 경고 로그만 남긴다 |
 | created_at | timestamptz | NOT NULL, DEFAULT now() | |
-| updated_at | timestamptz | NOT NULL, DEFAULT now() | `ANALYSIS_TIMEOUT` 덮어쓰기 예외에서만 갱신될 수 있음 |
+| updated_at | timestamptz | NOT NULL, DEFAULT now() | `COMPLETED`는 덮어쓰지 않으므로 현재 갱신 경로 없음(S3에서 수동 재반영할 때만) |
 
 - JPA 매핑: `@JdbcTypeCode(SqlTypes.JSON) JsonNode resultJson` (Hibernate 6). 백엔드는 설계 결정 3에 적은 필드만 해석한다.
 
 ## 결과 반영 (결정 003 D1·D2)
 
 ### 구성
-- **`ResultEventConsumer`**: 결과 큐 `golf-analysis-result-events`(환경변수 `SQS_ANALYSIS_RESULT_EVENTS_QUEUE_URL`)를 `ReceiveMessage(WaitTimeSeconds=20, MaxNumberOfMessages=10)` 루프로 **롱 폴링**한다. 전용 스레드 1개(가상 스레드 또는 `SmartLifecycle`), 애플리케이션 종료 시 현재 배치를 끝내고 멈춘다. 큐 가시성 타임아웃은 60초(architecture.md 6.2)이므로 메시지 1개 처리는 수 초 안에 끝나야 한다.
+- **`ResultEventConsumer`**: 결과 큐 `golf-analysis-result-events`(환경변수 `APP_SQS_ANALYSIS_RESULT_EVENTS_QUEUE_URL`)를 `ReceiveMessage(WaitTimeSeconds=20, MaxNumberOfMessages=10)` 루프로 **롱 폴링**한다. 전용 스레드 1개(가상 스레드 또는 `SmartLifecycle`), 애플리케이션 종료 시 현재 배치를 끝내고 멈춘다. 큐 가시성 타임아웃은 60초(architecture.md 6.2)이므로 메시지 1개 처리는 수 초 안에 끝나야 한다.
 - **`AnalysisResultIngestionService`**: DB 갱신은 이 서비스로만 한다. 소비자·스위퍼·발행부가 모두 이것을 부른다.
 
 ```java
 public interface AnalysisResultIngestionService {
     // PENDING -> PROCESSING (SQS 발행 직후). status가 PENDING이 아니면 아무것도 안 함
     void markPublished(UUID analysisId, String sqsMessageId, Instant publishedAt);
-    // result.json 반영 -> COMPLETED. 종료 상태면 무시 (ANALYSIS_TIMEOUT 예외 제외)
+    // result.json 반영 -> COMPLETED. COMPLETED면 무시, FAILED면 COMPLETED로 덮어씀(failure_* NULL)
     void applyResult(UUID analysisId, ResultDocument result);
-    // error.json 반영 또는 백엔드 판정 -> FAILED. 종료 상태면 무시 (ANALYSIS_TIMEOUT 예외 제외)
-    void markFailed(UUID analysisId, String code, String message, boolean retryable);
+    // error.json(errorCode, message, retryable) 반영 또는 백엔드 판정 -> FAILED. 종료 상태(COMPLETED/FAILED)면 무시
+    void markFailed(UUID analysisId, String errorCode, String message, boolean retryable);
 }
 ```
 
 ### 메시지 1개 처리 순서
 1. 본문에 `Records`가 없으면(`s3:TestEvent` 등) 로그만 남기고 **삭제**.
-2. 각 `Records[]`에 대해 `s3.object.key`를 URL 디코딩하고 `^results/{uuid}/(result|error)\.json$`로 파싱. 맞지 않으면 경고 로그 후 건너뜀. `s3.bucket.name`이 `S3_MEDIA_BUCKET`과 다르면 건너뜀.
+2. 각 `Records[]`에 대해 `s3.object.key`를 URL 디코딩하고 `^results/{uuid}/(result|error)\.json$`로 파싱. 맞지 않으면 경고 로그 후 건너뜀. `s3.bucket.name`이 `APP_S3_BUCKET`과 다르면 건너뜀.
 3. `analysisId`가 DB에 없으면 경고 로그 후 건너뜀(삭제된 분석 등).
-4. 작업이 이미 종료 상태이고 덮어쓰기 예외(`ANALYSIS_TIMEOUT`)가 아니면 **S3를 읽지 않고** 건너뜀(멱등: 같은 이벤트 2회, Lambda 재실행으로 같은 키 덮어쓰기).
+4. 우선순위 규칙(설계 결정 2)에 따라 반영할 필요가 없으면 **S3를 읽지 않고** 건너뜀: 작업이 `COMPLETED`이면(파일 종류 무관), 또는 `FAILED`인데 파일이 `error.json`이면. `FAILED`인데 `result.json`이면 계속 진행한다(멱등: 같은 이벤트 2회, Lambda 재실행으로 같은 키 덮어쓰기).
 5. S3 `GetObject`로 파일을 읽는다(둘 다 수십 KB 이하라 전체를 읽는다).
-   - `result.json`: `analysisId` 일치, `schemaVersion` major가 지원 목록에 있음, `status == COMPLETED`, `detailRef.key` 존재 → `applyResult`. 검증 실패 → `markFailed(RESULT_INVALID, retryable=false)`.
-   - `error.json`: `analysisId` 일치, 에러 코드·메시지·`retryable` 읽기(형식: AI 소유 `analysis-error.schema.json`) → `markFailed(code, message, retryable)`. 파싱 실패 → `markFailed(RESULT_INVALID, retryable=false)`.
-   - `result.json`인데 `status == FAILED`인 경우(0.1.0 형식 호환): `error` 필드로 `markFailed`.
-   - major가 모르는 값이면 저장하지 않고 `RESULT_INVALID`로 FAILED 처리한다. 원본은 S3 `results/`에 남으므로 백엔드를 고친 뒤 재반영할 수 있다.
+   - `result.json`: `analysisId` 일치, `schemaVersion`이 지원 범위(1.0 이후 major, 0.x 동안 major.minor — 현재 `0.2.x`)에 있음, `status == COMPLETED`, `detailRef.key` 존재 → `applyResult`. 검증 실패 → `markFailed(RESULT_INVALID, retryable=false)`.
+   - `error.json`(형식: AI 소유 `analysis-error.schema.json`): `analysisId` 일치, `status == FAILED`, 최상위 필드 `errorCode`·`message`·`retryable`을 읽어 → `markFailed(errorCode, message, retryable)`. `occurredAt`·`attempt`·`detail` 등 나머지 필드는 로그에만 남긴다. 파싱 실패·필수 필드 누락 → `markFailed(RESULT_INVALID, retryable=false)`.
+   - `result.json`인데 `status != COMPLETED`(0.1.0의 `status: FAILED` + 중첩 `error` 형식 포함)는 0.2.0 계약에 없으므로 `RESULT_INVALID`로 처리한다.
+   - 버전이 지원 범위 밖이면 저장하지 않고 `RESULT_INVALID`로 FAILED 처리한다. 원본은 S3 `results/`에 남으므로 백엔드를 고친 뒤 재반영할 수 있다.
 6. **DB 커밋 후** `DeleteMessage`. 순서가 반대면 장애 시 결과가 유실된다.
 7. 일시 오류(S3 5xx·스로틀, DB 연결 실패, 낙관적 락 충돌)는 메시지를 지우지 않는다 → 가시성 타임아웃(60초) 뒤 재수신, 5회 실패 시 결과 큐 DLQ(알람 `golf-result-events-dlq-not-empty`). S3 `NoSuchKey`(이벤트 후 객체 삭제)는 영구 오류로 보고 경고 로그 후 삭제한다.
 
-중복 결과 정책: 첫 종료 결과가 이긴다. 이미 `COMPLETED`인 분석에 `result.json` 이벤트가 다시 와도 덮어쓰지 않는다(같은 analysisId의 재실행은 같은 내용이라 차이가 없다). 유일한 예외는 위의 `ANALYSIS_TIMEOUT`.
+중복 결과 정책: **`result.json`(COMPLETED)이 항상 우선. 이미 FAILED여도 result.json이 오면 COMPLETED로 덮어쓴다. COMPLETED인 작업에 error.json이 와도 무시.** 그 밖의 중복(`COMPLETED`에 `result.json` 재도착, `FAILED`에 `error.json` 재도착)은 무시한다(설계 결정 2).
 
 ### 타임아웃 스위퍼 (`@Scheduled(fixedDelay = 60s)`)
 이벤트 유실·Lambda 크래시(DLQ행)는 결과 파일이 생기지 않으므로 아무 신호도 오지 않는다. 그래서 스위퍼가 정리한다.
 
 | 대상 | 조건 | 처리 |
 |---|---|---|
-| `PROCESSING` | `published_at + ANALYSIS_TIMEOUT_MINUTES`(기본 **120분**) 경과 | `markFailed(ANALYSIS_TIMEOUT, "분석 시간이 초과되었습니다…", retryable=true)` |
+| `PROCESSING` | `published_at + APP_ANALYSIS_TIMEOUT`(ISO-8601 Duration, 기본 **`PT120M`** = 120분) 경과 | `markFailed(ANALYSIS_TIMEOUT, "분석 시간이 초과되었습니다…", retryable=true)` |
 | `PENDING` | `requested_at + 10분` 경과(발행 직전 프로세스 종료 등) | `markFailed(QUEUE_PUBLISH_FAILED, …, retryable=true)` |
 
-- 120분 근거: 분석 요청 큐 가시성 타임아웃 1800초 × `maxReceiveCount` 3 = 최악 90분 뒤 DLQ로 간다(architecture.md 6.1). 그 전에 FAILED로 바꾸면 정상 재시도 중인 작업을 잘못 실패시킨다. 큐 설정이 바뀌면 `ANALYSIS_TIMEOUT_MINUTES ≥ 가시성 타임아웃 × maxReceiveCount + 여유`로 맞춘다.
-- 스위퍼가 FAILED로 바꾼 뒤 늦게 결과가 오면 설계 결정 2의 예외로 결과가 반영된다.
+- 120분 근거: 분석 요청 큐 가시성 타임아웃 1800초 × `maxReceiveCount` 3 = 최악 90분 뒤 DLQ로 간다(architecture.md 6.1·6.4). 그 전에 FAILED로 바꾸면 정상 재시도 중인 작업을 잘못 실패시킨다. 큐 설정이 바뀌면 `APP_ANALYSIS_TIMEOUT ≥ 가시성 타임아웃 × maxReceiveCount + 여유`로 맞춘다.
+- 스위퍼가 FAILED로 바꾼 뒤 늦게 `result.json`이 오면 우선순위 규칙(설계 결정 2)으로 `COMPLETED`가 된다. 늦게 온 `error.json`은 무시된다.
 - EC2 1대 기준. 다중 인스턴스가 되면 ShedLock 등이 필요하다(현재 범위 밖).
 
 ### 로컬 개발·테스트
@@ -316,3 +319,4 @@ public interface AnalysisResultIngestionService {
 |---|---|---|
 | 0.1.0 | 2026-12-01 | 초안 |
 | 0.2.0 | 2026-12-21 | 결정 003 반영. 결과 반영을 SQS 결과 큐 롱 폴링으로 확정(S3 주기 폴링 전제 제거), 멱등 규칙·`ANALYSIS_TIMEOUT` 덮어쓰기 예외·스위퍼(PROCESSING 120분 / PENDING 10분) 명시. `analysis_job`: `started_at` → `published_at`(PROCESSING = SQS 발행), `failure_retryable` 추가, `failure_message` 1000자. `analysis_result`: `summary` → `result_json`(result.json 전체), `detail_s3_key`·`updated_at` 추가. `reference_swing`: `video_s3_key` → `source_video_s3_key`(source.{ext}), `duration_ms` → `duration_sec`, `handedness` 추가, 유일성을 활성 행 부분 인덱스로. `swing_video`: `handedness` 추가, 크기 상한 209715200. 버킷 환경변수 `APP_S3_BUCKET` → `S3_MEDIA_BUCKET` |
+| 0.2.1 | 2026-12-21 | **0.2.1 정합성 조정**(오케스트레이터). `error.json` 해석을 AI `analysis-error.schema.json` 최상위 필드(`errorCode`, `message`, `retryable`, `occurredAt`)로 고정, 0.1.0 중첩 `error` 호환 제거. 멱등 규칙을 "`result.json`(COMPLETED) 항상 우선, FAILED여도 덮어씀, COMPLETED에 온 `error.json` 무시"로 교체(`ANALYSIS_TIMEOUT` 단독 예외 삭제, `FAILED → COMPLETED` 전이 추가). 환경변수를 architecture.md 7.1 이름으로(`APP_S3_BUCKET`, `APP_SQS_ANALYSIS_RESULT_EVENTS_QUEUE_URL`, `APP_ANALYSIS_TIMEOUT`=`PT120M`). `failure_message` varchar(500)(AI 스키마 상한과 일치). 결과 버전 검사를 0.x major.minor 규칙으로 |

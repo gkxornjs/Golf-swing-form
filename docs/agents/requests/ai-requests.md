@@ -22,11 +22,11 @@ AI 계약: [`ai/docs/pipeline.md`](../../../ai/docs/pipeline.md) v0.2, [`analysi
 
 | # | 우선 | 대상 | 요청 | 이유 |
 |---|---|---|---|---|
-| C1 | 필수 | `contracts/infra/architecture.md` 7.2 | `MAX_VIDEO_SECONDS` 값을 `20` → **`15`** 로 | 결정 003 D3 (15초 초과는 `VIDEO_TOO_LONG`) |
-| C2 | 필수 | `architecture.md` 2절 ECR 행 | 수명주기 "최근 이미지 3개" → **1~2개** | 결정 003 D5. 예상 압축 크기 350~450MB라 2개면 500MB 근처 |
-| C3 | 권장 | `architecture.md` 7.2 | 환경변수 **`MAX_RECEIVE_COUNT`**(= 요청 큐 redrive `maxReceiveCount`, 현재 3) 추가 | Lambda가 마지막 시도를 알아야 일시 오류 때 `error.json`(`INTERNAL_ERROR`, `retryable: true`)을 쓰고 DLQ로 보낼 수 있다(pipeline.md 9절). 없으면 이 동작을 끄고 스위퍼에 맡긴다 |
-| C4 | 참고 | `architecture.md` 6.3 타임아웃 비고 | "15초 영상(최대 900프레임)" → 추론은 30fps 샘플링이라 **최대 약 450프레임**(디코딩은 원본 프레임 전부) | 처리 시간 추정 근거 정정 |
-| C5 | 참고 | `contracts/storage/s3-keys.md` 2절 | `results/` 상세 파일 행에 AI가 쓰는 이름을 명시해 주면 좋겠다: `detail.json`(성공 시 항상), `pose.json`(선택). 0.1.0 머리말의 "001 권장안 전제" 문구도 003 기준으로 | 문서 간 일치 |
+| C1 | **해결됨** | `contracts/infra/architecture.md` 7.2 (현재 `15`) | `MAX_VIDEO_SECONDS` 값을 `20` → **`15`** 로 | 결정 003 D3 (15초 초과는 `VIDEO_TOO_LONG`) |
+| C2 | **해결됨** | `architecture.md` 2절 ECR 행 (현재 최근 2개) | 수명주기 "최근 이미지 3개" → **1~2개** | 결정 003 D5. 예상 압축 크기 350~450MB라 2개면 500MB 근처 |
+| C3 | **해결됨** | `architecture.md` 7.2 (`MAX_RECEIVE_COUNT` 추가됨) | 환경변수 **`MAX_RECEIVE_COUNT`**(= 요청 큐 redrive `maxReceiveCount`, 현재 3) 추가 | Lambda가 마지막 시도를 알아야 일시 오류 때 `error.json`(`INTERNAL_ERROR`, `retryable: true`)을 쓰고 DLQ로 보낼 수 있다(pipeline.md 9절). 없으면 이 동작을 끄고 스위퍼에 맡긴다 |
+| C4 | **해결됨** | `architecture.md` 6.3 타임아웃 비고 (450프레임으로 정정됨) | "15초 영상(최대 900프레임)" → 추론은 30fps 샘플링이라 **최대 약 450프레임**(디코딩은 원본 프레임 전부) | 처리 시간 추정 근거 정정 |
+| C5 | **해결됨** | `contracts/storage/s3-keys.md` 2절 (`detail.json` 행, 선택 `{name}.json` 예시 `pose.json`, 머리말 003 기준) | `results/` 상세 파일 행에 AI가 쓰는 이름을 명시해 주면 좋겠다: `detail.json`(성공 시 항상), `pose.json`(선택). 0.1.0 머리말의 "001 권장안 전제" 문구도 003 기준으로 | 문서 간 일치 |
 
 ### 1.2 클라우드 요청(A1~A16)에 대한 답
 
@@ -82,18 +82,18 @@ AI 계약: [`ai/docs/pipeline.md`](../../../ai/docs/pipeline.md) v0.2, [`analysi
 | 8 | 반영. 같은 키 덮어쓰기 |
 | 9 | **쓰지 않음**(결정 003 D5). `PROCESSING` = 백엔드가 요청을 발행함 |
 | 10 | 크기 ≤ 200MiB, 길이 1.5~15초, `video/mp4`·`video/quicktime`(H.264/HEVC), 24fps 이상. 길이·fps는 Lambda가 검사해 `error.json` |
-| 11 | `pose.json`에 `schemaVersion`, `video.fps`, `video.frameCount`, `video.durationSec`(초 — D5, 백엔드가 ms로 변환) 있음. **ID는 배치가 UUID 생성**. 배치가 시드용 JSON(`proGolferId`, `referenceSwingId`, `cameraView`, `clubType`, `handedness`, `poseKey`, `sourceVideoKey`, `fps`, `frameCount`, `durationSec`, `poseSchemaVersion`)을 출력한다(`pose-sequence.md` 9절) |
+| 11 | `pose.json`에 `schemaVersion`, `video.fps`, `video.frameCount`, `video.durationSec`(초 — D5, 백엔드는 변환 없이 `duration_sec`로 저장) 있음. **ID는 배치가 UUID 생성**. 배치가 시드용 JSON(`proGolferId`, `referenceSwingId`, `cameraView`, `clubType`, `handedness`, `poseKey`, `sourceVideoKey`, `fps`, `frameCount`, `durationSec`, `poseSchemaVersion`)을 출력한다(`pose-sequence.md` 9절) |
 
 ### 2.2 새 요청
 
 | # | 우선 | 요청 | 이유 |
 |---|---|---|---|
-| B-1 | 필수 | `error.json` 반영 시 `errorCode` → `failure_code`, `message` → `failure_message`(500자 이내로 맞춰 둠), `retryable`은 화면 안내용으로 저장하거나 API에 노출해 달라(`true` = "다시 분석", `false` = "다시 촬영") | 실패 스키마 분리 |
-| B-2 | 필수 | 같은 분석에 `result.json`과 `error.json`이 **둘 다** 생길 수 있다(일시 오류의 마지막 시도와 SQS 중복 전달이 겹칠 때, 드묾). **`result.json`(COMPLETED)이 `error.json`(FAILED)보다 우선**하도록, 즉 `FAILED` 상태에서 `result.json` 이벤트가 오면 COMPLETED로 바꿀 수 있게 해 달라. 이 예외 외에는 "종료 상태는 바뀌지 않음" 규칙 유지 | Lambda는 `results/*` 읽기·삭제 권한이 없어 이전 시도 파일을 확인·삭제할 수 없다. 성공 결과가 있는데 실패로 남는 것을 막기 위함 |
-| B-3 | 확인 | `result.json`의 `detailRef.key`는 `{prefix}detail.json` 전체 키다. 프론트용 presigned GET은 이 키로 발급하면 된다 | |
-| B-4 | 확인 | 타임아웃 스위퍼 기준(`ANALYSIS_TIMEOUT_MINUTES` 기본 120)은 Lambda 300초 × 3회 + 가시성 대기(최대 30분 × 2)보다 길어 안전하다 | 결정 003 D1 |
-| B-5 | 확인 | `clubType`이 달라도 비교하며 `CLUB_TYPE_MISMATCH` 경고를 `result.json` `warnings`에 붙인다(요청 0.2.0의 "clubType 불일치 허용"과 일치). `cameraView`가 다르면 `CAMERA_VIEW_MISMATCH` 실패 | |
-| B-6 | 확인 | 기준 영상(`source.{ext}`)은 선택이다. 배치 출력 `sourceVideoKey`가 `null`이면 나란히 보기 영상 URL도 `null`로 응답해 달라 | 결정 003 D5 |
+| B-1 | **해결됨** | (erd.md 0.2.1: `errorCode`→`failure_code`, `message`→`failure_message` varchar(500), `retryable`→`failure_retryable`; API `failure.errorCode`·`message`·`retryable`) `error.json` 반영 시 `errorCode` → `failure_code`, `message` → `failure_message`(500자 이내로 맞춰 둠), `retryable`은 화면 안내용으로 저장하거나 API에 노출해 달라(`true` = "다시 분석", `false` = "다시 촬영") | 실패 스키마 분리 |
+| B-2 | **해결됨** | (0.2.1 통일 규칙: **`result.json`(COMPLETED)이 항상 우선. 이미 FAILED여도 result.json이 오면 COMPLETED로 덮어쓴다. COMPLETED인 작업에 error.json이 와도 무시.** erd.md 설계 결정 2, s3-keys.md 2절, architecture.md 6.4) 같은 분석에 `result.json`과 `error.json`이 **둘 다** 생길 수 있다(일시 오류의 마지막 시도와 SQS 중복 전달이 겹칠 때, 드묾). **`result.json`(COMPLETED)이 `error.json`(FAILED)보다 우선**하도록, 즉 `FAILED` 상태에서 `result.json` 이벤트가 오면 COMPLETED로 바꿀 수 있게 해 달라. 이 예외 외에는 "종료 상태는 바뀌지 않음" 규칙 유지 | Lambda는 `results/*` 읽기·삭제 권한이 없어 이전 시도 파일을 확인·삭제할 수 없다. 성공 결과가 있는데 실패로 남는 것을 막기 위함 |
+| B-3 | **해결됨** (erd.md `detail_s3_key`) | `result.json`의 `detailRef.key`는 `{prefix}detail.json` 전체 키다. 프론트용 presigned GET은 이 키로 발급하면 된다 | |
+| B-4 | **해결됨** | 타임아웃 스위퍼 기준(`APP_ANALYSIS_TIMEOUT` 기본 `PT120M` = 120분, 0.2.1 통일)은 Lambda 300초 × 3회 + 가시성 대기(최대 30분 × 2)보다 길어 안전하다 | 결정 003 D1 |
+| B-5 | **해결됨** (openapi 0.2.0) | `clubType`이 달라도 비교하며 `CLUB_TYPE_MISMATCH` 경고를 `result.json` `warnings`에 붙인다(요청 0.2.0의 "clubType 불일치 허용"과 일치). `cameraView`가 다르면 `CAMERA_VIEW_MISMATCH` 실패 | |
+| B-6 | **해결됨** (openapi `referenceVideo`·`videoUrl` null) | 기준 영상(`source.{ext}`)은 선택이다. 배치 출력 `sourceVideoKey`가 `null`이면 나란히 보기 영상 URL도 `null`로 응답해 달라 | 결정 003 D5 |
 
 ---
 
@@ -103,7 +103,7 @@ AI 계약: [`ai/docs/pipeline.md`](../../../ai/docs/pipeline.md) v0.2, [`analysi
 |---|---|
 | 클라우드 A9 측정값 | 1단계에는 실행 코드가 없다. 2단계 로컬 CLI, 4단계 Lambda에서 측정 후 갱신 |
 | 클라우드 A6의 `INVALID_BUCKET` 코드 | 에러 코드 14개 유지 방침. `INVALID_REQUEST` + `detail`로 대체 |
-| `architecture.md`·`s3-keys.md`의 불일치(C1~C5) | 클라우드 소유 파일이라 직접 수정하지 않고 요청으로 남김 |
+| `architecture.md`·`s3-keys.md`의 불일치(C1~C5) | **해결됨** — 클라우드 0.2.0에서 모두 반영(1.1 표) |
 | 크기 초과 전용 코드(`VIDEO_TOO_LARGE`) | 같은 이유로 추가하지 않음. 백엔드가 서명으로 이미 막으므로 Lambda 단계에서는 거의 발생하지 않음 → `VIDEO_UNSUPPORTED` |
 
 ---
@@ -118,7 +118,7 @@ AI 계약: [`ai/docs/pipeline.md`](../../../ai/docs/pipeline.md) v0.2, [`analysi
 - 그래프: 키프레임 막대그래프는 `summary.metrics[].keyframes`, 시간축 곡선은 `detail.timeSeries`(x축 `detail.user.timeSec`).
 - 오버레이: `detail.user.landmarks`와 `detail.referenceOverlay.landmarks`를 `skeletonEdges`로 그린다. 좌표는 0~1 정규화이므로 **화면에 실제로 그려지는 영상 영역**(레터박스 제외) 크기를 곱한다.
 - 업로드 전 안내: 15초 이하, 200MiB 이하, 스윙 1회 + 앞뒤 1~2초. 브라우저에서 길이를 미리 확인(결정 003 D3).
-- 실패 화면: `error.json`의 `message`는 그대로 보여 줘도 되는 한국어 문장이다. `retryable`로 "다시 분석"/"다시 촬영"을 고른다(백엔드 API 필드 이름은 백엔드 계약을 따름).
+- 실패 화면: `error.json`의 `message`는 그대로 보여 줘도 되는 한국어 문장이다. `retryable`로 "다시 분석"/"다시 촬영"을 고른다(백엔드 API도 같은 이름 `failure.errorCode`·`failure.message`·`failure.retryable`을 쓴다, openapi 0.2.1). `FAILED`가 드물게 나중에 `COMPLETED`로 바뀔 수 있다(`result.json` 우선 규칙).
 - `reliability: LOW` 지표는 흐리게 또는 "참고용" 표시, "2D 영상 기반 추정치" 안내, `overallScore`는 실력 점수가 아니라는 안내가 필요하다.
 
 ## 변경 이력
@@ -127,3 +127,4 @@ AI 계약: [`ai/docs/pipeline.md`](../../../ai/docs/pipeline.md) v0.2, [`analysi
 |---|---|
 | 2026-12-01 | 1단계 초안 |
 | 2026-12-21 | 결정 003 반영: 실패 `result.json` 주장과 `error.json` 제거 요청 철회, 처리 시작 알림 제안 철회, Lambda 시작값 수용, 클라우드·백엔드 요청 답변 표 정리, 남은 불일치(C1~C5)·새 요청(B-1~B-6) 추가 |
+| 2026-12-21 | **0.2.1 정합성 조정**(오케스트레이터): C1~C5·B-1~B-6 해결됨 표시, B-2를 통일 규칙 문장으로, 스위퍼 이름·값 `APP_ANALYSIS_TIMEOUT`=`PT120M`, `durationSec` 변환 서술 정정, 프론트 전달 사항에 API 필드 이름(`failure.errorCode`) 반영 |

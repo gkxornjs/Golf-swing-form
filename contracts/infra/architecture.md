@@ -1,7 +1,7 @@
 ```
 status: draft
 owner: cloud
-version: 0.2.0
+version: 0.2.1
 ```
 
 # 인프라 구성도·권한·환경변수
@@ -94,7 +94,7 @@ flowchart LR
 | 컴포넌트 | 이름 | 사양 | 설명 |
 |---|---|---|---|
 | CloudFront | (배포 1개) | `PriceClass_200`, 기본 인증서(`*.cloudfront.net`) | `/*` → `golf-web`(OAC), `/api/*` → EC2. 2.1절 |
-| S3 | `golf-web-{accountId}` | 퍼블릭 차단, SSE-S3 | React 빌드 결과. SPA 라우팅: CloudFront 사용자 지정 오류 응답 403/404 → `/index.html`(200) |
+| S3 | `golf-web-{accountId}` | 퍼블릭 차단, SSE-S3 | React 빌드 결과. SPA 라우팅: 기본 동작(`/*`)에만 연결한 CloudFront Function `golf-spa-rewrite`(viewer request)가 확장자 없는 경로를 `/index.html`로 재작성(2.1절). 배포 전체에 걸리는 사용자 지정 오류 응답은 쓰지 않는다 |
 | S3 | `golf-media-{accountId}` | 퍼블릭 차단, SSE-S3, CORS, 수명주기, 이벤트 알림 | [s3-keys.md](../storage/s3-keys.md) |
 | S3 | `golf-artifacts-{accountId}` | 퍼블릭 차단, SSE-S3, 14일 만료 | 백엔드 jar |
 | EC2 | `golf-api` | `t3.micro`, Amazon Linux 2023, **gp3 12GB**, IMDSv2 필수, 키 페어 없음, 스왑 1GB | Spring Boot jar를 systemd로 실행. 접속은 SSM Session Manager만 |
@@ -121,6 +121,8 @@ flowchart LR
 | 캐시 정책 | `CachingOptimized` | `CachingDisabled` |
 | 오리진 요청 정책 | 없음 | `AllViewerExceptHostHeader` (뷰어의 `X-API-Key`, `Content-Type`, 쿼리 문자열이 그대로 전달된다) |
 | 오리진 사용자 지정 헤더 | 없음 | **`X-Origin-Verify: {ORIGIN_VERIFY_SECRET}`** |
+| 함수 연결 (viewer request) | **CloudFront Function `golf-spa-rewrite`** (SPA 라우팅) | 없음 |
+| 사용자 지정 오류 응답 (배포 단위) | **설정하지 않음** | 설정하지 않음 |
 | 오리진 응답 제한 시간 | — | 30초 (기본값) |
 
 **`X-Origin-Verify` 헤더 ([003 D5](../../docs/decisions/003-phase1-pm-decisions.md))**
@@ -129,7 +131,26 @@ flowchart LR
 - 백엔드는 이 값과 다르면 403을 돌려준다. `/actuator/health`는 EC2 내부(localhost) 요청에 한해 예외다(배포 스크립트 헬스체크용). CloudFront는 `/api/*`만 전달하므로 `/actuator/*`는 외부에서 닿지 않는다.
 - 값은 Terraform 상태 파일과 CloudFront 설정(`cloudfront:GetDistributionConfig` 권한자)에 평문으로 남는다. 상태 버킷은 비공개·암호화이고 PM만 접근하므로 수용한다.
 - 교체 절차: Terraform으로 새 값 적용(SSM + CloudFront 동시) → 백엔드 재배포(새 env 파일). CloudFront 배포 전파(수 분) 동안 일부 요청이 403이 될 수 있다. 1인용이라 수용한다.
-- 인증 헤더는 `X-API-Key`(사용자 지정 헤더)로 결정됐다. `AllViewerExceptHostHeader`가 전달하므로 002의 `Authorization` 헤더 전달 우려는 해당 없다. 4단계에서 GET 요청에 키가 전달되는지 한 번 확인한다.
+- 인증 헤더는 `X-API-Key`(사용자 지정 헤더)로 결정됐다. `AllViewerExceptHostHeader`가 전달하므로 002의 `Authorization` 헤더 전달 우려는 해당 없다. 4단계에서 GET·POST 요청 모두 키가 오리진까지 전달되는지 확인한다.
+
+**SPA 라우팅: CloudFront Function `golf-spa-rewrite`**
+- CloudFront의 "사용자 지정 오류 응답"(403/404 → `/index.html` 200)은 **배포 전체**에 적용된다. 그러면 `/api/*`의 `403 ORIGIN_NOT_VERIFIED`, `404 ANALYSIS_NOT_FOUND` 같은 API 에러도 HTML 200으로 바뀌어 프론트가 `application/problem+json`의 `code`로 분기할 수 없다. 그래서 쓰지 않는다.
+- 대신 **기본 동작(`/*`, S3 오리진)에만** viewer request 이벤트로 CloudFront Function을 연결해, 마지막 경로 조각에 확장자(`.`)가 없는 요청(예: `/analyses/7e1f...`)을 `/index.html`로 재작성한다. `/api/*` 동작에는 함수를 연결하지 않으므로 API 응답은 상태 코드·본문 그대로 전달된다.
+- 확장자가 있는데 없는 파일(예: 지워진 `/assets/old.js`)은 재작성하지 않으므로 S3(OAC)의 403이 그대로 간다(의도한 동작).
+- 런타임 `cloudfront-js-2.0`. 요금: CloudFront Functions 호출은 상시 무료 월 200만 건 안(1인 사용 기준 충분), 초과 시 100만 건당 $0.10.
+
+```js
+// golf-spa-rewrite — 기본 동작(/*)의 viewer request에만 연결
+function handler(event) {
+  var request = event.request;
+  var uri = request.uri;
+  var last = uri.substring(uri.lastIndexOf('/') + 1);
+  if (last.indexOf('.') === -1) {   // 확장자 없음 = SPA 라우트
+    request.uri = '/index.html';
+  }
+  return request;
+}
+```
 
 ### 2.2 RDS 설정 (비용 방지)
 
@@ -290,6 +311,8 @@ EC2는 `references/*`를 **읽기만** 한다. 기준 시퀀스 키는 DB 값을
 | 재처리 정책 | DLQ `golf-analysis-request-dlq`, **maxReceiveCount = 3** | AI 요청과 같다. Lambda도 환경변수 `MAX_RECEIVE_COUNT`로 같은 값을 받는다 |
 | DLQ 보존 | 1209600초 (14일) | |
 
+- 가시성 타임아웃이나 `maxReceiveCount`를 바꾸면 백엔드 스위퍼 `APP_ANALYSIS_TIMEOUT`(≥ 가시성 타임아웃 × maxReceiveCount + 여유)도 같이 바꾼다(6.4절).
+
 ### 6.2 결과 이벤트 큐 `golf-analysis-result-events`
 
 | 항목 | 값 | 이유 |
@@ -319,20 +342,23 @@ EC2는 `references/*`를 **읽기만** 한다. 기준 시퀀스 키는 DB 값을
 
 ### 6.4 타임아웃 정합성 (스위퍼 시간 근거)
 
-처리 못 한 실패(크래시·메모리 초과)는 결과 파일이 생기지 않으므로 백엔드 스위퍼만이 `FAILED`로 바꿀 수 있다. 반대로 스위퍼가 너무 일찍 돌면, 재시도로 **나중에 성공한 결과가 이미 `FAILED`가 된 분석에 도착**한다(백엔드는 종료 상태를 바꾸지 않으므로 결과가 버려진다). 그래서 스위퍼 시간은 "마지막 재시도가 끝날 수 있는 가장 늦은 시각"보다 길어야 한다.
+처리 못 한 실패(크래시·메모리 초과)는 결과 파일이 생기지 않으므로 백엔드 스위퍼만이 `FAILED`로 바꿀 수 있다. 스위퍼는 SQS가 메시지를 DLQ로 보내기 전에 정상 재시도 중인 분석을 실패시키지 않도록, 재시도가 모두 끝날 수 있는 시각보다 길게 잡는다.
 
 | 기호 | 값 |
 |---|---|
 | T (Lambda 타임아웃) | 300초 |
 | V (요청 큐 가시성 타임아웃) | 1800초 |
 | N (maxReceiveCount) | 3 |
-| 마지막 시도의 가장 늦은 종료 | (N − 1) × V + T = 2 × 1800 + 300 = **3900초 (65분)** |
-| 스위퍼 기준 `APP_ANALYSIS_TIMEOUT` | **`PT90M`** (65분 + 큐 대기·이벤트 전달·스위퍼 주기 여유 25분) |
+| 마지막 시도의 가장 늦은 종료 | (N − 1) × V + T = 2 × 1800 + 300 = 3900초 (65분) |
+| 메시지가 DLQ로 가는 가장 늦은 시각 | N × V = 3 × 1800 = 5400초 (90분) |
+| 스위퍼 기준 `APP_ANALYSIS_TIMEOUT` | **`PT120M`** (120분 = N × V 90분 + 큐 대기·이벤트 전달·스위퍼 주기 여유 30분) |
 
-- 기준 시각은 분석 요청 발행 시각(`PROCESSING` 진입)이다.
+- 기준 시각은 분석 요청 발행 시각(`published_at`, `PROCESSING` 진입)이다.
+- 값은 **120분**으로 통일한다(0.2.1). 0.2.0의 `PT90M`(65분 + 25분)보다 보수적인 백엔드 근거(N × V)를 따른다.
+- **결과 우선순위 규칙**: `result.json`(COMPLETED)이 항상 우선. 이미 FAILED여도 result.json이 오면 COMPLETED로 덮어쓴다. COMPLETED인 작업에 error.json이 와도 무시. 그래서 스위퍼가 먼저 `FAILED`(`ANALYSIS_TIMEOUT`)로 바꿔도 늦게 성공한 결과는 버려지지 않는다. 스위퍼 시간은 "사용자가 분석중을 얼마나 오래 보는가"만 좌우한다.
 - AI가 약속한 동작(마지막 시도에서 `retryable: true` `error.json`, 남은 시간 10초 미만이면 `PROCESSING_TIMEOUT` `error.json`) 덕분에 대부분의 실패는 결과 파일로 온다. 스위퍼는 크래시 대비 안전장치다.
-- 2단계 실측 후 T를 줄이면 V = 6T, 스위퍼 = (N − 1) × V + T + 25분으로 다시 계산한다. 예: T = 120초 → V = 720초 → 스위퍼 ≈ `PT52M`.
-- 백엔드 초안의 기본값 20분은 V(30분)보다 짧아 위 문제가 생기므로 `PT90M`으로 맞춰 달라고 요청한다(cloud-requests.md).
+- 2단계 실측 후 T를 줄이면 V = 6T, 스위퍼 ≥ N × V + 30분으로 다시 계산한다. 예: T = 120초 → V = 720초 → 스위퍼 ≈ `PT66M`.
+- (해결) 백엔드 초안의 20분은 0.2.0에서 120분으로 고쳐졌고, 0.2.1에서 이 문서·erd.md·openapi.yaml이 이름 `APP_ANALYSIS_TIMEOUT`, 값 `PT120M`으로 일치한다.
 
 ---
 
@@ -359,7 +385,7 @@ systemd 서비스가 `/etc/golf/backend.env`(권한 600, root 소유)를 `Enviro
 | `APP_UPLOAD_MAX_BYTES` | 업로드 최대 크기 (`209715200`) | — | |
 | `APP_SQS_ANALYSIS_REQUEST_QUEUE_URL` | 분석 요청 큐 URL | `/golf/prod/backend/sqs-analysis-request-url` | |
 | `APP_SQS_ANALYSIS_RESULT_EVENTS_QUEUE_URL` | 결과 이벤트 큐 URL | `/golf/prod/backend/sqs-analysis-result-events-url` | |
-| `APP_ANALYSIS_TIMEOUT` | 스위퍼 기준 (ISO-8601, `PT90M`, 6.4절) | — | |
+| `APP_ANALYSIS_TIMEOUT` | 스위퍼 기준 (ISO-8601, `PT120M`, 6.4절) | — | |
 | `APP_CORS_ALLOWED_ORIGINS` | 로컬 개발용 허용 출처. 운영은 같은 출처라 **비움** | — | |
 | `JAVA_TOOL_OPTIONS` | `-Xms256m -Xmx384m -XX:+UseSerialGC -XX:MaxMetaspaceSize=128m` (백엔드 제안) | — | |
 
@@ -448,6 +474,7 @@ OIDC를 쓰므로 GitHub Secrets에 AWS 키를 저장하지 않는다.
 | Route 53 | 도메인 없이 `*.cloudfront.net`. 도메인 도입 시 호스팅 영역 월 $0.50 |
 | VPC 인터페이스 엔드포인트 | 엔드포인트·AZ당 월 약 $9.5 |
 | Lambda 처리 시작 알림(`status.json`) | 003 D5 |
+| CloudFront 사용자 지정 오류 응답(SPA용 403/404 → `/index.html`) | 배포 전체에 걸려 `/api/*` 에러까지 HTML 200으로 바뀐다. 2.1절 CloudFront Function으로 대체 |
 | 백엔드 S3 주기 폴링 | 001 채택 안 함 |
 | Lambda 콜백 API(B안) 관련 환경변수 | 001에서 B안 미채택 |
 
@@ -457,3 +484,4 @@ OIDC를 쓰므로 GitHub Secrets에 AWS 키를 저장하지 않는다.
 |---|---|---|
 | 0.1.0 | 2026-12-01 | 초안 |
 | 0.2.0 | 2026-12-21 | 003 PM 결정 반영. 0절 계정 유형·리전 추가(새 가입 방식은 시드니 고정), 리전을 변수화(D4). CloudFront `/api/*` 설정과 `X-Origin-Verify` 생성·전달·교체 절차 명시(D5). ECR 수명주기 최근 2개(D5). Lambda 시작값 3008MB/300초/`/tmp` 1024MB 유지, 15초=450프레임으로 정정, `MAX_RECEIVE_COUNT` 추가, `MAX_VIDEO_SECONDS` 20→15(D3·D5). 6.4 타임아웃 정합성 추가, 스위퍼 120분→`PT90M`(D1). 백엔드 환경변수를 `APP_` 이름으로 통일하고 `APP_API_KEY`·presign TTL 분리 추가. EC2 역할에 `references/*` 읽기 추가, `s3:ListBucket` prefix 조건 제거. RDS PostgreSQL 16, EC2 gp3 20→12GB, JVM 옵션 백엔드 제안값, EventBridge Scheduler 야간 정지·Scheduler 역할 추가. Budgets를 크레딧 소진 단계(25/50/75/90%) 중심으로 재구성 |
+| 0.2.1 | 2026-12-21 | **0.2.1 정합성 조정**(오케스트레이터). 스위퍼 `APP_ANALYSIS_TIMEOUT`을 `PT90M` → **`PT120M`**으로 통일하고 6.4 근거를 N × V 기준으로 재작성, 결과 우선순위 규칙(`result.json` 항상 우선) 문장 추가, 6.1에 스위퍼 연동 한 줄. SPA 라우팅을 배포 단위 사용자 지정 오류 응답(403/404 → `/index.html`)에서 기본 동작 전용 CloudFront Function `golf-spa-rewrite`(viewer request)로 교체(함수 코드 포함), 10절에 미사용 명시. `X-API-Key` 전달 확인 대상을 GET·POST로 |

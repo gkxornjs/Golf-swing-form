@@ -1,14 +1,14 @@
 openapi: 3.0.3
 info:
   title: Golf Swing Form API
-  version: 0.2.0
+  version: 0.2.1
   x-contract-status: draft
   x-contract-owner: backend
-  x-contract-version: 0.2.0
+  x-contract-version: 0.2.1
   description: |
     status: draft
     owner: backend
-    version: 0.2.0
+    version: 0.2.1
 
     골프 스윙 분석 플랫폼의 REST API 명세. 프론트(React)만 호출한다.
     기준 결정: `docs/decisions/003-phase1-pm-decisions.md`. S3 수치(만료·크기·키)는 클라우드 소유 `contracts/storage/s3-keys.md`를 따른다.
@@ -22,10 +22,10 @@ info:
 
     ## 요청 검사: `X-Origin-Verify` → `X-API-Key` (모든 API)
     서버 필터가 아래 순서로 **모든 `/api/**` 요청**(읽기 API 포함)을 검사한다(결정 003 D5).
-    1. **`X-Origin-Verify`** — CloudFront가 오리진 요청에 붙이는 비밀 헤더. 값이 환경변수 `ORIGIN_VERIFY_SECRET`과 다르거나 없으면 `403 ORIGIN_NOT_VERIFIED`.
+    1. **`X-Origin-Verify`** — CloudFront가 오리진 요청에 붙이는 비밀 헤더. 값이 환경변수 `APP_ORIGIN_VERIFY_SECRET`과 다르거나 없으면 `403 ORIGIN_NOT_VERIFIED`.
        - **브라우저(프론트)는 이 헤더를 보내지 않는다.** CloudFront 오리진 사용자 지정 헤더로만 붙는다. 그래서 OpenAPI 보안 스킴에는 넣지 않는다.
        - 목적: EC2가 CloudFront 외 경로(다른 사람의 CloudFront 배포 포함)로 호출되는 것을 막는다.
-       - 로컬 프로필(`local`)에서는 `ORIGIN_VERIFY_SECRET`이 비어 있으면 이 검사를 끈다. 운영 프로필(`prod`)에서 값이 비어 있으면 서버가 기동하지 않는다.
+       - 로컬 프로필(`local`)에서는 `APP_ORIGIN_VERIFY_SECRET`이 비어 있으면 이 검사를 끈다. 운영 프로필(`prod`)에서 값이 비어 있으면 서버가 기동하지 않는다.
     2. **`X-API-Key`** — 서버에 설정된 고정 키 하나(환경변수 `APP_API_KEY`). 없거나 다르면 `401 UNAUTHORIZED`.
        - 선택 이유: 사용자 1인이라 로그인/JWT는 과설계지만, "인증 없음"이면 누구나 presigned URL을 받아 S3 업로드·Lambda 실행으로 크레딧을 소진시킬 수 있다.
        - `Authorization` 헤더가 아니라 사용자 지정 헤더를 쓴다. CloudFront `/api/*` 동작의 오리진 요청 정책 `AllViewerExceptHostHeader`가 이 헤더를 전달한다(4단계에서 실측 확인).
@@ -58,18 +58,20 @@ info:
     | `PENDING` | 분석 레코드 생성 직후, SQS 발행 전(보통 관측되지 않을 만큼 짧다) |
     | `PROCESSING` | **백엔드가 SQS에 분석 요청을 발행함.** 큐 대기와 Lambda 처리 중을 구분하지 않는다 |
     | `COMPLETED` | 결과가 반영됨 |
-    | `FAILED` | 실패. 사유는 `failure` |
+    | `FAILED` | 실패. 사유는 `failure`(`errorCode`, `message`, `retryable`) |
 
     - 보통 `POST /videos/{videoId}/analyses` 응답부터 `PROCESSING`이고 1~3분 안에 `COMPLETED`/`FAILED`가 된다. `PENDING`에서 바로 끝나는 경우도 프론트가 처리해야 한다.
     - 결과 반영: Lambda가 S3에 결과 파일을 쓰면 S3 이벤트 → SQS 결과 큐 → 백엔드가 롱 폴링으로 소비해 DB에 반영한다(결정 003 D1). 반영은 멱등이다.
-    - **타임아웃**: `PROCESSING`으로 `ANALYSIS_TIMEOUT_MINUTES`(기본 120분, SQS 재시도 최악 시간 기준)를 넘으면 서버가 `FAILED`(`ANALYSIS_TIMEOUT`)로 바꾼다.
-      이후 늦게 결과가 도착하면 그 결과로 바뀔 수 있다(`ANALYSIS_TIMEOUT`만 예외). 프론트는 5분 넘게 `PROCESSING`이면 폴링 간격을 늘리고 "처리가 지연되고 있습니다" 안내를 권장한다.
+    - **타임아웃**: `PROCESSING`으로 `APP_ANALYSIS_TIMEOUT`(기본 `PT120M` = 120분, SQS 재시도 최악 시간 기준)을 넘으면 서버가 `FAILED`(`ANALYSIS_TIMEOUT`)로 바꾼다. 프론트는 5분 넘게 `PROCESSING`이면 폴링 간격을 늘리고 "처리가 지연되고 있습니다" 안내를 권장한다.
+    - **결과 우선순위**: `result.json`(COMPLETED)이 항상 우선. 이미 FAILED여도 result.json이 오면 COMPLETED로 덮어쓴다. COMPLETED인 작업에 error.json이 와도 무시.
+      따라서 `FAILED`는 드물게 나중에 `COMPLETED`로 바뀔 수 있다(`COMPLETED`는 바뀌지 않는다). 프론트는 `FAILED`에서 폴링을 멈추되, 분석 목록·상세를 다시 열 때는 서버 상태를 그대로 따른다.
 
     ## 변경 이력
     | 버전 | 날짜 | 내용 |
     |---|---|---|
     | 0.1.0 | 2026-12-01 | 초안 |
     | 0.2.0 | 2026-12-21 | 결정 003 반영. 업로드 상한 200MiB·형식, 요청 필드 `fileSizeBytes` → `contentLength`(Content-Length 서명), 선택 `handedness` 추가, 길이 15초는 Lambda 검증(`VIDEO_TOO_LONG`) 명시. 모든 API에 `X-Origin-Verify`·`X-API-Key` 검사, `403 ORIGIN_NOT_VERIFIED` 추가. 상태 의미 재정의(`PROCESSING` = SQS 발행), `startedAt` → `publishedAt`, 타임아웃 120분. `failure.retryable` 추가. 결과 조회: `detail`이 `detail.json`을 가리키도록 변경, `warnings`·`videoAvailable` 추가, `userVideo` nullable, presigned GET 만료 3600초(s3-keys.md). 기준 스윙: `durationMs` → `durationSec`, `handedness` 추가, 영상 키 `source.{ext}`. cameraView만 일치 검사(clubType 불일치는 허용, AI 경고) |
+    | 0.2.1 | 2026-12-21 | **0.2.1 정합성 조정**(오케스트레이터). `failure`를 AI `analysis-error.schema.json` 필드 이름으로 맞춤(`code` → `errorCode`, `message`, `retryable`), 실패 코드 enum `AnalysisFailureCode` 추가(AI 14개 + 백엔드 전용 3개 구분). 결과 우선순위 규칙(`result.json` 항상 우선, `FAILED → COMPLETED` 가능) 명시, `ANALYSIS_TIMEOUT` 단독 예외 삭제. 환경변수 이름을 architecture.md 7.1로(`APP_ORIGIN_VERIFY_SECRET`, `APP_ANALYSIS_TIMEOUT`=`PT120M`, `APP_S3_PRESIGN_*_TTL`). presigned GET 만료를 s3-keys.md 4절대로 분리(영상 3600초, `detail.json` 600초) |
 
 servers:
   - url: http://localhost:8080/api/v1
@@ -139,7 +141,7 @@ paths:
       description: |
         활성 기준 스윙 목록과 각 스윙의 기준 원본 영상 presigned GET URL을 준다.
         - 기준 영상 키: `references/{proGolferId}/{referenceSwingId}/source.{mp4|mov}` (선택 파일 — 없으면 `videoUrl`이 null)
-        - URL 만료: `S3_PRESIGN_GET_EXPIRES_SECONDS`(3600초, s3-keys.md 4절)
+        - URL 만료: `APP_S3_PRESIGN_VIDEO_GET_TTL`(`PT1H` = 3600초, s3-keys.md 4절)
       parameters:
         - $ref: '#/components/parameters/ProGolferId'
       responses:
@@ -184,7 +186,7 @@ paths:
         - 검사: `contentType ∈ {video/mp4, video/quicktime}`(아니면 `400 UNSUPPORTED_CONTENT_TYPE`), `1 ≤ contentLength ≤ 209715200`(초과면 `400 FILE_TOO_LARGE`, 그 밖의 형식 오류는 `VALIDATION_FAILED`).
         - S3 키: `uploads/{userId}/{videoId}.{ext}` (ext는 contentType에서 결정: `video/mp4`→`mp4`, `video/quicktime`→`mov`). 파일명은 키에 쓰지 않는다.
         - **`Content-Type`과 `Content-Length`(= 요청의 `contentLength`)를 서명에 포함**한다. 다른 크기·형식으로 PUT하면 S3가 `403 SignatureDoesNotMatch`로 거부한다.
-        - URL 만료: `S3_PRESIGN_PUT_EXPIRES_SECONDS`(900초). 만료되면 이 API를 다시 호출해 새 `videoId`를 받는다. 만료는 요청 시작 시점에 검사되므로 진행 중인 업로드는 끊기지 않는다.
+        - URL 만료: `APP_S3_PRESIGN_PUT_TTL`(`PT15M` = 900초, s3-keys.md 4절). 만료되면 이 API를 다시 호출해 새 `videoId`를 받는다. 만료는 요청 시작 시점에 검사되므로 진행 중인 업로드는 끊기지 않는다.
         - **영상 길이(최대 15초)는 여기서 검사하지 않는다.** Lambda가 분석 시 검사해 초과면 분석이 `FAILED`(`VIDEO_TOO_LONG`)가 된다. 프론트가 업로드 전에 브라우저에서 길이를 확인해 안내한다.
       requestBody:
         required: true
@@ -418,8 +420,8 @@ paths:
                     proGolferId: 6f1c2a9e-3b4d-4e8f-9a1b-2c3d4e5f6a7b
                     status: FAILED
                     failure:
-                      code: VIDEO_TOO_LONG
-                      message: 영상이 15초를 넘습니다. 스윙 부분만 잘라서 다시 올려 주세요.
+                      errorCode: VIDEO_TOO_LONG
+                      message: 영상이 15초보다 깁니다. 스윙 1회만 담아 15초 이내로 다시 촬영해 주세요.
                       retryable: false
                     requestedAt: '2026-12-01T09:31:00Z'
                     publishedAt: '2026-12-01T09:31:00Z'
@@ -442,7 +444,7 @@ paths:
         - `detail`: 프레임별 상세 파일 `results/{analysisId}/detail.json`(result.json의 `detailRef.key`)의 presigned GET URL. 브라우저가 S3에서 직접 받는다.
         - `userVideo`: 내 원본 영상 presigned GET URL. 원본 영상은 업로드 **30일 후 S3 수명주기로 삭제**되므로, 서버가 `HeadObject`로 확인해 없으면 `videoAvailable: false`, `userVideo: null`을 준다(결과 요약·상세는 계속 볼 수 있다).
         - `referenceVideo`: 프로 기준 원본 영상(`references/.../source.{ext}`) presigned GET URL. 없으면 null.
-        - 모든 presigned GET URL 만료: `S3_PRESIGN_GET_EXPIRES_SECONDS`(3600초, s3-keys.md 4절). 만료(S3가 403 반환)되면 이 API를 다시 호출한다.
+        - presigned GET URL 만료(s3-keys.md 4절): `userVideo`·`referenceVideo`는 `APP_S3_PRESIGN_VIDEO_GET_TTL`(`PT1H` = 3600초), `detail`은 `APP_S3_PRESIGN_RESULT_GET_TTL`(`PT10M` = 600초). 만료(S3가 403 반환)되면 이 API를 다시 호출한다.
         - `resultSchemaVersion`의 major가 백엔드가 지원하지 않는 값이면 결과는 반영되지 않고 분석이 `FAILED`(`RESULT_INVALID`)가 되므로, 이 응답의 결과는 항상 지원되는 버전이다.
       parameters:
         - $ref: '#/components/parameters/AnalysisId'
@@ -465,7 +467,7 @@ paths:
                     message: 기준 스윙과 클럽 종류가 달라 일부 지표의 차이가 클 수 있습니다.
                 detail:
                   url: https://golf-media-123456789012.s3.ap-northeast-2.amazonaws.com/results/7e1f2a3b-5c6d-4e7f-8a9b-0c1d2e3f4a5b/detail.json?X-Amz-Signature=...
-                  expiresAt: '2026-12-01T10:33:00Z'
+                  expiresAt: '2026-12-01T09:43:00Z'
                 videoAvailable: true
                 userVideo:
                   url: https://golf-media-123456789012.s3.ap-northeast-2.amazonaws.com/uploads/9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d/3d9a0b1c-4e5f-4a6b-8c7d-9e0f1a2b3c4d.mp4?X-Amz-Signature=...
@@ -550,7 +552,7 @@ components:
             timestamp: '2026-12-01T09:30:00Z'
     OriginNotVerified:
       description: |
-        CloudFront를 거치지 않은 요청 (`ORIGIN_NOT_VERIFIED`). `X-Origin-Verify` 헤더가 없거나 `ORIGIN_VERIFY_SECRET`과 다름.
+        CloudFront를 거치지 않은 요청 (`ORIGIN_NOT_VERIFIED`). `X-Origin-Verify` 헤더가 없거나 `APP_ORIGIN_VERIFY_SECRET`과 다름.
         정상적인 프론트 호출에서는 발생하지 않는다(CloudFront가 헤더를 붙임).
       content:
         application/problem+json:
@@ -622,7 +624,7 @@ components:
       type: string
       description: |
         API 에러 코드 (`Problem.code`).
-        분석 실패 사유(`AnalysisFailure.code`)는 별도 목록이다(`AnalysisFailure` 참고).
+        분석 실패 사유(`AnalysisFailure.errorCode`)는 별도 목록이다(`AnalysisFailureCode` 참고). 이름이 같아도(`VIDEO_NOT_FOUND`, `INTERNAL_ERROR`) 이 목록은 HTTP 요청 오류, 저쪽은 분석 실패 사유다.
       enum:
         - UNAUTHORIZED
         - ORIGIN_NOT_VERIFIED
@@ -861,19 +863,57 @@ components:
         referenceSwingId:
           $ref: '#/components/schemas/Uuid'
 
+    AnalysisFailureCode:
+      type: string
+      description: |
+        분석 실패 사유 코드(`AnalysisFailure.errorCode`, DB `analysis_job.failure_code`). 두 출처를 구분한다.
+
+        **AI 코드 14개** — Lambda `error.json`의 `errorCode` 그대로. 목록·의미·기본 retryable의 기준은 AI 소유
+        `contracts/messages/analysis-error.schema.json` `$defs/errorCode`이며 이 enum의 앞 14개는 그 복사본이다(AI 스키마가 바뀌면 함께 갱신).
+
+        **백엔드 전용 코드 3개** — `error.json`에는 나오지 않고 백엔드가 판정한다.
+        - `ANALYSIS_TIMEOUT`: `PROCESSING`이 `APP_ANALYSIS_TIMEOUT`(`PT120M`)을 넘음(스위퍼). retryable=true
+        - `QUEUE_PUBLISH_FAILED`: 분석 요청 SQS 발행 실패, 또는 `PENDING` 10분 초과. retryable=true
+        - `RESULT_INVALID`: `result.json`/`error.json` 형식·버전 오류. retryable=false
+
+        프론트는 목록에 없는 값이 와도(AI 스키마 갱신 직후 등) `message`를 그대로 표시한다.
+      enum:
+        # AI 소유 (analysis-error.schema.json $defs/errorCode)
+        - INVALID_REQUEST
+        - VIDEO_NOT_FOUND
+        - VIDEO_DECODE_FAILED
+        - VIDEO_UNSUPPORTED
+        - VIDEO_TOO_SHORT
+        - VIDEO_TOO_LONG
+        - POSE_NOT_DETECTED
+        - LOW_POSE_QUALITY
+        - SWING_NOT_DETECTED
+        - REFERENCE_NOT_FOUND
+        - REFERENCE_INVALID
+        - CAMERA_VIEW_MISMATCH
+        - PROCESSING_TIMEOUT
+        - INTERNAL_ERROR
+        # 백엔드 전용
+        - ANALYSIS_TIMEOUT
+        - QUEUE_PUBLISH_FAILED
+        - RESULT_INVALID
+      x-ai-codes: [INVALID_REQUEST, VIDEO_NOT_FOUND, VIDEO_DECODE_FAILED, VIDEO_UNSUPPORTED, VIDEO_TOO_SHORT, VIDEO_TOO_LONG, POSE_NOT_DETECTED, LOW_POSE_QUALITY, SWING_NOT_DETECTED, REFERENCE_NOT_FOUND, REFERENCE_INVALID, CAMERA_VIEW_MISMATCH, PROCESSING_TIMEOUT, INTERNAL_ERROR]
+      x-backend-only-codes: [ANALYSIS_TIMEOUT, QUEUE_PUBLISH_FAILED, RESULT_INVALID]
+
     AnalysisFailure:
       type: object
-      required: [code, message, retryable]
+      description: |
+        분석 실패 정보. 필드 이름은 AI `error.json`(`analysis-error.schema.json`)의 최상위 필드와 같다.
+        `errorCode` ← `error.json.errorCode`, `message` ← `error.json.message`, `retryable` ← `error.json.retryable`.
+        `error.json`의 `occurredAt`·`attempt`·`detail` 등은 API에 노출하지 않는다. 백엔드 전용 코드일 때는 백엔드가 세 값을 채운다.
+      required: [errorCode, message, retryable]
       properties:
-        code:
-          type: string
-          description: |
-            실패 사유 코드. 두 출처가 있다.
-            - Lambda `error.json`의 에러 코드(AI 소유 목록, 예 `VIDEO_TOO_LONG`, `VIDEO_TOO_SHORT`, `POSE_NOT_DETECTED`, `CAMERA_VIEW_MISMATCH`, `PROCESSING_TIMEOUT`, `INTERNAL_ERROR`). AI가 코드를 추가할 수 있으므로 프론트는 모르는 코드도 `message`로 표시한다.
-            - 백엔드 코드: `ANALYSIS_TIMEOUT`(결과가 제한 시간 안에 오지 않음), `QUEUE_PUBLISH_FAILED`(분석 요청 발행 실패), `RESULT_INVALID`(결과 파일 형식·버전 오류)
+        errorCode:
+          $ref: '#/components/schemas/AnalysisFailureCode'
         message:
           type: string
-          description: 사용자에게 그대로 보여줄 수 있는 한국어 메시지
+          maxLength: 500
+          description: 사용자에게 그대로 보여줄 수 있는 한국어 메시지(`error.json.message`, 500자 이내)
         retryable:
           type: boolean
           description: true면 같은 영상으로 "다시 분석"을 권하고, false면 "다시 촬영·업로드"를 안내한다.
@@ -882,13 +922,13 @@ components:
       type: object
       nullable: true
       description: '`AnalysisFailure`와 같은 형식이거나 null. status가 FAILED일 때만 값이 있음'
-      required: [code, message, retryable]
+      required: [errorCode, message, retryable]
       properties:
-        code:
-          type: string
-          description: '`AnalysisFailure.code` 참고'
+        errorCode:
+          $ref: '#/components/schemas/AnalysisFailureCode'
         message:
           type: string
+          maxLength: 500
         retryable:
           type: boolean
 
