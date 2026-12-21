@@ -1,26 +1,27 @@
 ```
 status: draft
 owner: backend
-version: 0.1.0
+version: 0.2.0
 ```
 
 # DB 스키마 (ERD)
 
-- 기준 엔진: **PostgreSQL 16** (RDS 프리티어 `db.t3.micro`/`db.t4g.micro`, 20GB)
+- 기준 엔진: **PostgreSQL** — RDS가 지원하는 최신 메이저(architecture.md 2절, Extended Support 요금 회피). 16 이상에서 동작하는 기능만 쓴다. 인스턴스 `db.t4g.micro`, gp2 20GB, Single-AZ.
 - 마이그레이션: Flyway (`backend/src/main/resources/db/migration/V1__init.sql`) — 이 문서와 DDL이 다르면 DDL을 고친다.
 - JPA: `ddl-auto=validate`, enum은 `@Enumerated(EnumType.STRING)` + DB `CHECK` 제약, 시간은 `Instant` ↔ `timestamptz`, `hibernate.jdbc.time_zone=UTC`
-- 이 DB는 **백엔드만 읽고 쓴다.** AI(Lambda)·프론트는 DB에 직접 접근하지 않는다(결정 001이 C안이 되지 않는 한).
+- 이 DB는 **백엔드만 읽고 쓴다.** AI(Lambda, VPC 밖)·프론트는 DB에 직접 접근하지 않는다(결정 003 D1).
+- 결과 반영: S3 `ObjectCreated` 이벤트 → SQS `golf-analysis-result-events` → 백엔드 롱 폴링 소비(결정 003 D1·D2, 아래 "결과 반영" 절).
 
 ## 공통 규칙
 
 | 항목 | 규칙 |
 |---|---|
 | PK | `uuid`. 컬럼명은 `<엔터티>_id` (예 `analysis_id`, `video_id`) — JSON 필드명(`analysisId`, `videoId`)과 1:1 대응 |
-| ID 생성 | **애플리케이션에서 UUID v4 생성** (`UUID.randomUUID()`). S3 키·SQS 메시지에 ID가 DB 저장 전부터 필요하기 때문 |
+| ID 생성 | **애플리케이션에서 UUID v4 생성** (`UUID.randomUUID()`, 문자열화 시 소문자). S3 키·SQS 메시지에 ID가 DB 저장 전부터 필요하기 때문. 예외: `pro_golfer`·`reference_swing` ID는 AI 기준 시퀀스 배치가 생성한 값을 시드 SQL로 그대로 넣는다 |
 | 시간 | `timestamptz`, UTC 저장 |
-| enum | `varchar(32)` + `CHECK (col IN (...))`. PostgreSQL native enum은 변경이 번거로워 쓰지 않는다 |
+| enum | `varchar(32)` 이하 + `CHECK (col IN (...))`. PostgreSQL native enum은 변경이 번거로워 쓰지 않는다 |
 | 감사 컬럼 | `created_at`(필수), 변경되는 테이블만 `updated_at` |
-| S3 위치 | **키만 저장**하고 버킷 이름은 환경변수(`APP_S3_BUCKET`)로 관리. 버킷이 하나라는 가정(클라우드 계약 확정 시 재확인) |
+| S3 위치 | **키만 저장**하고 버킷 이름은 환경변수 `S3_MEDIA_BUCKET`(architecture.md 7.1)으로 관리. 데이터 버킷은 `golf-media-{accountId}` 하나(s3-keys.md 1절) |
 
 ## ERD
 
@@ -55,11 +56,12 @@ erDiagram
         uuid pro_golfer_id FK
         varchar camera_view
         varchar club_type
+        varchar handedness
         varchar pose_s3_key
-        varchar video_s3_key
+        varchar source_video_s3_key
         numeric fps
         int frame_count
-        int duration_ms
+        numeric duration_sec
         varchar pose_schema_version
         varchar source_note
         boolean active
@@ -75,6 +77,7 @@ erDiagram
         bigint file_size_bytes
         varchar camera_view
         varchar club_type
+        varchar handedness
         varchar upload_status
         timestamptz uploaded_at
         timestamptz created_at
@@ -87,9 +90,10 @@ erDiagram
         varchar status
         varchar failure_code
         varchar failure_message
+        boolean failure_retryable
         varchar sqs_message_id
         timestamptz requested_at
-        timestamptz started_at
+        timestamptz published_at
         timestamptz completed_at
         bigint version
         timestamptz created_at
@@ -98,10 +102,12 @@ erDiagram
     ANALYSIS_RESULT {
         uuid analysis_id PK,FK
         varchar result_s3_key
+        varchar detail_s3_key
         varchar result_schema_version
         numeric overall_score
-        jsonb summary
+        jsonb result_json
         timestamptz created_at
+        timestamptz updated_at
     }
 ```
 
@@ -109,25 +115,34 @@ erDiagram
 
 ### 1. AnalysisJob을 SwingVideo와 분리
 - 같은 영상을 다른 기준 스윙(다른 프로, 같은 프로의 다른 스윙)과 다시 비교할 수 있어야 한다 → 영상 1 : 분석 N.
-- 분석 상태(`PENDING`/`PROCESSING`/`COMPLETED`/`FAILED`)는 `analysis_job.status`에만 둔다. `swing_video`는 업로드 상태(`AWAITING_UPLOAD`/`UPLOADED`)만 가진다.
+- 분석 상태는 `analysis_job.status`에만 둔다. 업로드 진행 상태는 `swing_video.upload_status`(`AWAITING_UPLOAD`/`UPLOADED`)가 맡는다. 분석 레코드는 업로드 확인(`HeadObject`) **후에** 만들어지므로, "업로드 전·중"은 분석 상태가 아니라 영상 상태다.
 
-### 2. 분석 결과 상세는 S3 참조, DB에는 요약만 (JSONB)
-- **상세(프레임별 관절 좌표·각도, DTW 정렬 경로 등)는 DB에 넣지 않고 `results/{analysisId}/result.json`을 S3 키로 참조**한다.
-- **요약**(전체 점수, 구간별 점수 등 수 KB 이하)만 `analysis_result.summary`(JSONB)에 복사한다.
-- 근거:
-  - 크기: 프레임 수(60fps × 3~5초 ≈ 200~300프레임) × 관절 수 × (좌표+각도) × 사용자/프로 2벌이면 수백 KB~수 MB. 이를 JPA로 읽어 JSON으로 다시 쓰면 1GB EC2(JVM 힙 ~384MB)에서 메모리·GC 부담이 크다. presigned GET URL로 브라우저가 S3에서 직접 받게 하면 EC2를 거치지 않는다.
-  - 결과 반영 방식(결정 001) 중 A안·B안 모두 Lambda가 `result.json`을 S3에 쓰는 것이 자연스러워, S3가 원본(source of truth)이 되고 DB는 인덱스 역할만 한다.
-  - RDS 20GB, S3 5GB(프리티어) 중 대용량 데이터는 S3가 더 적합하고 수명주기 정책으로 정리도 쉽다.
-  - 상세 구조는 AI 소유 계약이므로 DB 스키마가 AI 결과 포맷 변경에 끌려가지 않는다(요약은 JSONB라 구조 변경에도 마이그레이션 불필요).
-- 대가: 결과 화면은 API 1회 + S3 GET 1회. S3 버킷 CORS에 GET 허용 필요(클라우드 요청).
+### 2. 분석 상태의 의미 (결정 003 D5)
 
-### 3. 사용자 테이블은 유지하되 최소화
+| 상태 | 의미 | 진입 시점 |
+|---|---|---|
+| `PENDING` | 분석 레코드를 만들었고 SQS 발행이 아직 끝나지 않음. 정상이면 수십 ms만 머문다 | `POST /videos/{videoId}/analyses`에서 행 생성·커밋 |
+| `PROCESSING` | **백엔드가 SQS에 분석 요청을 발행함**(큐 대기 + Lambda 처리 중을 구분하지 않는다. Lambda의 처리 시작 알림 `status.json`은 없다) | `SendMessage` 성공 직후 `published_at`·`sqs_message_id`와 함께 갱신 |
+| `COMPLETED` | `result.json` 이벤트를 반영함 | 결과 큐 소비 |
+| `FAILED` | `error.json` 이벤트를 반영했거나, 백엔드가 실패로 판정함(발행 실패, 타임아웃, 결과 파일 불량) | 결과 큐 소비 / 발행 실패 / 스위퍼 |
+
+허용 전이: `PENDING → PROCESSING → COMPLETED|FAILED`, `PENDING → COMPLETED|FAILED`(발행 직후 갱신이 커밋되기 전에 결과가 도착한 경우·발행 실패).
+종료 상태는 바꾸지 않는다. **예외는 하나**: `FAILED`이면서 `failure_code = 'ANALYSIS_TIMEOUT'`(백엔드 추정 실패)인 작업에 늦게 `result.json`/`error.json`이 오면 그 결과로 덮어쓴다(실제 결과가 추정보다 우선).
+
+### 3. 분석 결과: `result.json` 전체를 DB(JSONB)에, `detail.json`은 S3 참조
+- AI 계약에서 결과가 두 파일로 나뉜다: `results/{analysisId}/result.json`(상태·요약·경고, 약 10KB), `results/{analysisId}/detail.json`(프레임별 데이터, 90~270KB, `result.json.detailRef.key`가 가리킴).
+- **`result.json`은 통째로 `analysis_result.result_json`(JSONB)에 저장**한다(AI 요청 2.4). 작아서 1GB EC2에서도 부담이 없고, 결과 조회 API가 S3를 다시 읽지 않아도 된다.
+- **`detail.json`은 DB에 넣지 않고 키(`detail_s3_key`)만** 저장한다. 프론트에는 presigned GET URL을 주고 브라우저가 S3에서 직접 받는다(EC2 메모리·전송량 절약).
+- 상세 구조는 AI 소유 계약이므로 DB 스키마가 AI 결과 포맷 변경에 끌려가지 않는다(JSONB라 구조 변경에 마이그레이션 불필요). 백엔드가 해석하는 필드는 `schemaVersion`, `analysisId`, `status`, `summary.overallScore`, `detailRef.key`뿐이다.
+- S3 `results/`는 수명주기로 지우지 않으므로(s3-keys.md 6절) S3가 원본(source of truth)이고 DB는 복사본이다. 필요하면 S3에서 재반영할 수 있다.
+
+### 4. 사용자 테이블은 유지하되 최소화
 - 사용자는 1명(Flyway 시드로 1행 삽입, `user_id`는 고정 UUID). 로그인 없음.
 - 그래도 테이블을 두는 이유: S3 키 `uploads/{userId}/...`에 필요하고, 나중에 다중 사용자로 확장할 때 FK 구조를 바꾸지 않아도 된다.
 
-### 4. 동시성·중복
-- `analysis_job.version`으로 JPA 낙관적 락(`@Version`). 결과 반영과 타임아웃 스위퍼가 동시에 같은 행을 바꾸는 경우를 막는다.
-- 상태 전이는 `PENDING → PROCESSING → COMPLETED|FAILED`, `PENDING → COMPLETED|FAILED`만 허용. 종료 상태(`COMPLETED`/`FAILED`)에서는 바꾸지 않는다(결과 중복 수신 시 멱등 처리 근거).
+### 5. 동시성·중복
+- `analysis_job.version`으로 JPA 낙관적 락(`@Version`). 결과 반영·발행 후 갱신·타임아웃 스위퍼가 동시에 같은 행을 바꾸는 경우를 막는다. 충돌하면 결과 큐 메시지는 삭제하지 않고 다음 수신에서 다시 처리한다.
+- 발행 후 `PENDING → PROCESSING` 갱신은 조건부(`WHERE status = 'PENDING'`)로 한다. 결과가 먼저 반영돼 종료 상태가 됐으면 아무것도 바꾸지 않는다.
 - 진행 중인 동일 분석 중복 생성 방지: 부분 유니크 인덱스(아래).
 
 ## 테이블 정의
@@ -138,47 +153,48 @@ erDiagram
 |---|---|---|---|
 | user_id | uuid | PK | 사용자 ID. 시드 1행 |
 | display_name | varchar(50) | NOT NULL | 표시 이름 |
-| handedness | varchar(8) | NOT NULL, DEFAULT 'RIGHT', CHECK IN ('RIGHT','LEFT') | 타석 방향. 분석 시 좌우 반전 판단용(AI가 필요 여부 확인 중) |
+| handedness | varchar(8) | NOT NULL, DEFAULT 'RIGHT', CHECK IN ('RIGHT','LEFT') | 기본 타석 방향. 업로드 요청에 값이 없을 때 `swing_video.handedness`의 기본값 |
 | created_at | timestamptz | NOT NULL, DEFAULT now() | |
 
 ### pro_golfer
 
 | 컬럼 | 타입 | 제약 | 설명 |
 |---|---|---|---|
-| pro_golfer_id | uuid | PK | `proGolferId` |
+| pro_golfer_id | uuid | PK | `proGolferId`. AI 배치가 생성한 값 |
 | name | varchar(100) | NOT NULL | 영문 이름 |
 | name_ko | varchar(100) | NULL | 한글 이름 |
 | country | varchar(3) | NULL | 국가 코드(예 KOR) |
-| handedness | varchar(8) | NOT NULL, DEFAULT 'RIGHT', CHECK IN ('RIGHT','LEFT') | |
+| handedness | varchar(8) | NOT NULL, DEFAULT 'RIGHT', CHECK IN ('RIGHT','LEFT') | 표시용. 비교에는 `reference_swing.handedness`를 쓴다 |
 | description | text | NULL | 소개 |
-| profile_image_s3_key | varchar(512) | NULL | 프로필 이미지 S3 키(선택) |
+| profile_image_s3_key | varchar(512) | NULL | 프로필 이미지 S3 키(선택, 키 규칙 미정 — 쓰지 않으면 항상 NULL) |
 | display_order | int | NOT NULL, DEFAULT 0 | 목록 정렬 순서 |
 | created_at | timestamptz | NOT NULL, DEFAULT now() | |
 | updated_at | timestamptz | NOT NULL, DEFAULT now() | |
 
-데이터 입력: 프로·기준 스윙은 관리 API 없이 **Flyway 시드 SQL**(`V2__seed_pro_golfers.sql` 등) 또는 AI 배치 스크립트 실행 후 PM이 SQL로 등록한다(1인 운영이라 관리자 화면은 만들지 않음).
+데이터 입력: 프로·기준 스윙은 관리 API 없이 **AI 기준 시퀀스 배치(PM 로컬 실행)가 출력한 시드 JSON**(`proGolferId`, `referenceSwingId`, `cameraView`, `clubType`, `handedness`, `key`, `fps`, `frameCount`, `durationSec`)을 PM이 Flyway 시드 SQL(`V2__seed_pro_golfers.sql` 등)로 옮겨 등록한다(1인 운영이라 관리자 화면은 만들지 않음).
 
 ### reference_swing
 
 | 컬럼 | 타입 | 제약 | 설명 |
 |---|---|---|---|
-| reference_swing_id | uuid | PK | `referenceSwingId` |
+| reference_swing_id | uuid | PK | `referenceSwingId`. AI 배치가 생성한 값 |
 | pro_golfer_id | uuid | NOT NULL, FK → pro_golfer ON DELETE RESTRICT | |
-| camera_view | varchar(16) | NOT NULL, CHECK IN ('FACE_ON','DOWN_THE_LINE') | `cameraView` |
-| club_type | varchar(8) | NOT NULL, CHECK IN ('DRIVER','IRON','WEDGE') | `clubType` |
-| pose_s3_key | varchar(512) | NOT NULL | 기준 포즈 시퀀스. `references/{proGolferId}/{referenceSwingId}/pose.json` |
-| video_s3_key | varchar(512) | NULL | 기준 영상(나란히 보기용). 키 규칙은 클라우드에 요청 중 |
-| fps | numeric(6,2) | NULL | 기준 시퀀스 메타데이터(pose.json에서 복사, 표시용) |
-| frame_count | int | NULL | |
-| duration_ms | int | NULL | |
-| pose_schema_version | varchar(16) | NULL | pose.json 포맷 버전(AI 계약) |
+| camera_view | varchar(16) | NOT NULL, CHECK IN ('FACE_ON','DOWN_THE_LINE') | `cameraView`. `pose.json` 값과 같아야 함 |
+| club_type | varchar(8) | NOT NULL, CHECK IN ('DRIVER','IRON','WEDGE') | `clubType`. `pose.json` 값과 같아야 함 |
+| handedness | varchar(8) | NOT NULL, CHECK IN ('RIGHT','LEFT') | 기준 골퍼 손잡이. `pose.json` 값과 같아야 함. 메시지 `handedness.reference`로 전달 |
+| pose_s3_key | varchar(512) | NOT NULL | `references/{proGolferId}/{referenceSwingId}/pose.json` |
+| source_video_s3_key | varchar(512) | NULL | (선택) 기준 원본 영상 `references/{proGolferId}/{referenceSwingId}/source.{mp4\|mov}`(결정 003 D5). 나란히 보기용. 없으면 NULL |
+| fps | numeric(6,2) | NULL | `pose.json`의 `video.fps`(샘플링 후) |
+| frame_count | int | NULL | `pose.json`의 `video.frameCount` |
+| duration_sec | numeric(7,3) | NULL | `pose.json`의 `video.durationSec`(초, 소수). 변환 없이 그대로 저장 |
+| pose_schema_version | varchar(16) | NULL | `pose.json`의 `schemaVersion` |
 | source_note | varchar(255) | NULL | 영상 출처 메모 |
 | active | boolean | NOT NULL, DEFAULT true | false면 목록·분석 요청에서 제외 |
 | created_at | timestamptz | NOT NULL, DEFAULT now() | |
 | updated_at | timestamptz | NOT NULL, DEFAULT now() | |
 
-- `UNIQUE (pro_golfer_id, camera_view, club_type)` — 한 프로의 같은 각도·클럽 기준 스윙은 1개(기준 스윙을 교체할 때는 새 행을 만들지 않고 해당 행의 키·메타데이터를 갱신). 여러 개가 필요해지면 제약을 풀고 `label` 컬럼을 추가한다.
-- `INDEX (pro_golfer_id)`는 위 유니크 인덱스가 겸한다.
+- `UNIQUE (pro_golfer_id, camera_view, club_type)` — 한 프로의 같은 각도·클럽 기준 스윙은 1개. 기준 스윙을 다시 뽑으면 AI 배치가 새 `referenceSwingId`를 만들므로, 기존 행은 `active = false`로 바꾸고 새 행을 넣는다 → 이 제약은 **`WHERE active` 부분 유니크 인덱스**로 둔다. 과거 분석은 비활성 기준 스윙을 계속 참조한다.
+- `INDEX (pro_golfer_id)`
 
 ### swing_video
 
@@ -186,41 +202,46 @@ erDiagram
 |---|---|---|---|
 | video_id | uuid | PK | `videoId` |
 | user_id | uuid | NOT NULL, FK → app_user | |
-| s3_key | varchar(512) | NOT NULL, UNIQUE | `uploads/{userId}/{videoId}.{ext}` |
-| original_file_name | varchar(255) | NOT NULL | 표시용 |
+| s3_key | varchar(512) | NOT NULL, UNIQUE | `uploads/{userId}/{videoId}.{mp4\|mov}` (확장자는 `content_type`으로 결정) |
+| original_file_name | varchar(255) | NOT NULL | 표시용. S3 키에는 쓰지 않는다 |
 | content_type | varchar(64) | NOT NULL, CHECK IN ('video/mp4','video/quicktime') | |
-| file_size_bytes | bigint | NOT NULL, CHECK > 0 | 업로드 확인 시 HeadObject 크기와 비교 |
-| camera_view | varchar(16) | NOT NULL, CHECK IN ('FACE_ON','DOWN_THE_LINE') | 사용자가 선택 |
+| file_size_bytes | bigint | NOT NULL, CHECK (file_size_bytes BETWEEN 1 AND 209715200) | presigned PUT의 `Content-Length`로 서명한 값(결정 003 D3). 업로드 확인 시 HeadObject `ContentLength`와 비교 |
+| camera_view | varchar(16) | NOT NULL, CHECK IN ('FACE_ON','DOWN_THE_LINE') | 사용자가 선택(촬영 각도) |
 | club_type | varchar(8) | NOT NULL, CHECK IN ('DRIVER','IRON','WEDGE') | 사용자가 선택 |
+| handedness | varchar(8) | NOT NULL, CHECK IN ('RIGHT','LEFT') | 업로드 요청 값, 없으면 `app_user.handedness`. 메시지 `handedness.user`로 전달 |
 | upload_status | varchar(16) | NOT NULL, CHECK IN ('AWAITING_UPLOAD','UPLOADED') | |
 | uploaded_at | timestamptz | NULL | 업로드 확인 시각 |
 | created_at | timestamptz | NOT NULL, DEFAULT now() | presigned URL 발급 시각 |
 | updated_at | timestamptz | NOT NULL, DEFAULT now() | |
 
 - `INDEX (user_id, created_at DESC)`
-- `AWAITING_UPLOAD`로 24시간 넘게 남은 행은 정리 배치(`@Scheduled`, 하루 1회)가 삭제한다.
+- `AWAITING_UPLOAD`로 24시간 넘게 남은 행은 정리 배치(`@Scheduled`, 하루 1회)가 삭제한다. S3에 올라갔지만 확인되지 않은 객체는 `uploads/` 30일 수명주기에 맡긴다.
+- 원본 영상은 S3 수명주기로 **생성 30일 후 삭제**된다(s3-keys.md 6절). DB 행은 남기고, 결과 조회 시 `HeadObject`로 확인해 `videoAvailable`을 계산한다(별도 컬럼 없음).
 
 ### analysis_job
 
 | 컬럼 | 타입 | 제약 | 설명 |
 |---|---|---|---|
-| analysis_id | uuid | PK | `analysisId`. SQS 메시지·S3 결과 키에 그대로 쓰임 |
+| analysis_id | uuid | PK | `analysisId`. SQS 메시지·S3 결과 prefix에 그대로 쓰임 |
 | video_id | uuid | NOT NULL, FK → swing_video ON DELETE CASCADE | |
 | reference_swing_id | uuid | NOT NULL, FK → reference_swing ON DELETE RESTRICT | |
-| status | varchar(16) | NOT NULL, CHECK IN ('PENDING','PROCESSING','COMPLETED','FAILED') | |
-| failure_code | varchar(64) | NULL | FAILED일 때 사유 코드(AI 코드 또는 `ANALYSIS_TIMEOUT`, `QUEUE_PUBLISH_FAILED`, `RESULT_INVALID`) |
-| failure_message | varchar(500) | NULL | 사용자 표시용 메시지 |
+| status | varchar(16) | NOT NULL, CHECK IN ('PENDING','PROCESSING','COMPLETED','FAILED') | 의미는 설계 결정 2 |
+| failure_code | varchar(64) | NULL | FAILED 사유 코드. `error.json`의 에러 코드(AI 소유 목록) 또는 백엔드 코드 `ANALYSIS_TIMEOUT`, `QUEUE_PUBLISH_FAILED`, `RESULT_INVALID`. AI가 코드를 추가해도 마이그레이션이 필요 없도록 CHECK를 두지 않는다 |
+| failure_message | varchar(1000) | NULL | 사용자 표시용 한국어 메시지(`error.json`의 메시지 그대로, 1000자 초과분은 잘라 저장) |
+| failure_retryable | boolean | NULL | 같은 영상으로 다시 요청하면 성공 가능성이 있는지(`error.json`의 `retryable`). 백엔드 코드: `ANALYSIS_TIMEOUT`·`QUEUE_PUBLISH_FAILED` = true, `RESULT_INVALID` = false |
 | sqs_message_id | varchar(128) | NULL | SQS 발행 응답의 MessageId(추적용) |
 | requested_at | timestamptz | NOT NULL | 생성 시각. SQS 메시지 `requestedAt`과 같은 값 |
-| started_at | timestamptz | NULL | PROCESSING 진입 시각(관측 가능한 경우만) |
+| published_at | timestamptz | NULL | SQS 발행 성공 시각 = `PROCESSING` 진입 시각. 타임아웃 스위퍼 기준 |
 | completed_at | timestamptz | NULL | COMPLETED/FAILED 진입 시각 |
 | version | bigint | NOT NULL, DEFAULT 0 | 낙관적 락 |
 | created_at | timestamptz | NOT NULL, DEFAULT now() | |
 | updated_at | timestamptz | NOT NULL, DEFAULT now() | |
 
 - `CHECK ((status = 'FAILED') = (failure_code IS NOT NULL))`
+- `CHECK ((status = 'FAILED') = (failure_retryable IS NOT NULL))`
+- `published_at`에는 CHECK를 두지 않는다. `PENDING → COMPLETED|FAILED` 경로(발행 후 갱신보다 결과가 먼저 반영된 경우, 발행 실패)에서는 NULL로 남을 수 있다.
 - `INDEX (requested_at DESC)` — 내 분석 목록(사용자 1명이라 user 조건은 video 조인으로 충분)
-- `INDEX (status) WHERE status IN ('PENDING','PROCESSING')` — 결과 폴링/타임아웃 스위퍼가 진행 중인 작업만 조회
+- `INDEX (status) WHERE status IN ('PENDING','PROCESSING')` — 타임아웃 스위퍼가 진행 중인 작업만 조회
 - `UNIQUE (video_id, reference_swing_id) WHERE status IN ('PENDING','PROCESSING')` — 진행 중 동일 분석 중복 방지(부분 유니크 인덱스)
 
 ### analysis_result
@@ -229,28 +250,69 @@ erDiagram
 |---|---|---|---|
 | analysis_id | uuid | PK, FK → analysis_job ON DELETE CASCADE | 1:1. COMPLETED일 때만 행이 존재 |
 | result_s3_key | varchar(512) | NOT NULL | `results/{analysisId}/result.json` |
-| result_schema_version | varchar(16) | NOT NULL | 결과 JSON의 `schemaVersion` |
-| overall_score | numeric(5,2) | NULL | 목록 정렬·표시용으로 요약에서 추출(AI 결과에 있으면) |
-| summary | jsonb | NOT NULL | 결과 JSON의 요약 부분 원본. 권장 상한 16KB. 초과해도 거부하지 않고 경고 로그만 남긴다 |
+| detail_s3_key | varchar(512) | NOT NULL | `result.json`의 `detailRef.key` (보통 `results/{analysisId}/detail.json`). `results/{analysisId}/`로 시작하지 않으면 `RESULT_INVALID` |
+| result_schema_version | varchar(16) | NOT NULL | `result.json`의 `schemaVersion` |
+| overall_score | numeric(5,2) | NULL | `summary.overallScore`(0~100). 목록 표시용 |
+| result_json | jsonb | NOT NULL | `result.json` 원문 전체(약 10KB). 64KB를 넘으면 거부하지 않고 경고 로그만 남긴다 |
 | created_at | timestamptz | NOT NULL, DEFAULT now() | |
+| updated_at | timestamptz | NOT NULL, DEFAULT now() | `ANALYSIS_TIMEOUT` 덮어쓰기 예외에서만 갱신될 수 있음 |
 
-- JPA 매핑: `@JdbcTypeCode(SqlTypes.JSON) Map<String, Object> summary` (Hibernate 6). 백엔드는 `summary` 내부를 해석하지 않고 `overallScore`만 추출한다.
+- JPA 매핑: `@JdbcTypeCode(SqlTypes.JSON) JsonNode resultJson` (Hibernate 6). 백엔드는 설계 결정 3에 적은 필드만 해석한다.
 
-## 결과 반영 추상화 (결정 001과 무관하게 유지)
+## 결과 반영 (결정 003 D1·D2)
 
-결과 반영 경로(S3 폴링·S3 이벤트·콜백·RDS 직접)가 무엇이든 DB 갱신은 아래 서비스 메서드 하나로만 한다.
+### 구성
+- **`ResultEventConsumer`**: 결과 큐 `golf-analysis-result-events`(환경변수 `SQS_ANALYSIS_RESULT_EVENTS_QUEUE_URL`)를 `ReceiveMessage(WaitTimeSeconds=20, MaxNumberOfMessages=10)` 루프로 **롱 폴링**한다. 전용 스레드 1개(가상 스레드 또는 `SmartLifecycle`), 애플리케이션 종료 시 현재 배치를 끝내고 멈춘다. 큐 가시성 타임아웃은 60초(architecture.md 6.2)이므로 메시지 1개 처리는 수 초 안에 끝나야 한다.
+- **`AnalysisResultIngestionService`**: DB 갱신은 이 서비스로만 한다. 소비자·스위퍼·발행부가 모두 이것을 부른다.
 
 ```java
 public interface AnalysisResultIngestionService {
-    // PENDING -> PROCESSING. 이미 PROCESSING 이상이면 무시(멱등)
-    void markProcessing(UUID analysisId, Instant startedAt);
-    // 결과 JSON(S3 키 + 파싱된 요약)을 반영 -> COMPLETED. 종료 상태면 무시(멱등)
-    void applyResult(UUID analysisId, AnalysisResultEnvelope envelope);
-    // -> FAILED. 종료 상태면 무시(멱등)
-    void markFailed(UUID analysisId, String failureCode, String failureMessage);
+    // PENDING -> PROCESSING (SQS 발행 직후). status가 PENDING이 아니면 아무것도 안 함
+    void markPublished(UUID analysisId, String sqsMessageId, Instant publishedAt);
+    // result.json 반영 -> COMPLETED. 종료 상태면 무시 (ANALYSIS_TIMEOUT 예외 제외)
+    void applyResult(UUID analysisId, ResultDocument result);
+    // error.json 반영 또는 백엔드 판정 -> FAILED. 종료 상태면 무시 (ANALYSIS_TIMEOUT 예외 제외)
+    void markFailed(UUID analysisId, String code, String message, boolean retryable);
 }
 ```
 
+### 메시지 1개 처리 순서
+1. 본문에 `Records`가 없으면(`s3:TestEvent` 등) 로그만 남기고 **삭제**.
+2. 각 `Records[]`에 대해 `s3.object.key`를 URL 디코딩하고 `^results/{uuid}/(result|error)\.json$`로 파싱. 맞지 않으면 경고 로그 후 건너뜀. `s3.bucket.name`이 `S3_MEDIA_BUCKET`과 다르면 건너뜀.
+3. `analysisId`가 DB에 없으면 경고 로그 후 건너뜀(삭제된 분석 등).
+4. 작업이 이미 종료 상태이고 덮어쓰기 예외(`ANALYSIS_TIMEOUT`)가 아니면 **S3를 읽지 않고** 건너뜀(멱등: 같은 이벤트 2회, Lambda 재실행으로 같은 키 덮어쓰기).
+5. S3 `GetObject`로 파일을 읽는다(둘 다 수십 KB 이하라 전체를 읽는다).
+   - `result.json`: `analysisId` 일치, `schemaVersion` major가 지원 목록에 있음, `status == COMPLETED`, `detailRef.key` 존재 → `applyResult`. 검증 실패 → `markFailed(RESULT_INVALID, retryable=false)`.
+   - `error.json`: `analysisId` 일치, 에러 코드·메시지·`retryable` 읽기(형식: AI 소유 `analysis-error.schema.json`) → `markFailed(code, message, retryable)`. 파싱 실패 → `markFailed(RESULT_INVALID, retryable=false)`.
+   - `result.json`인데 `status == FAILED`인 경우(0.1.0 형식 호환): `error` 필드로 `markFailed`.
+   - major가 모르는 값이면 저장하지 않고 `RESULT_INVALID`로 FAILED 처리한다. 원본은 S3 `results/`에 남으므로 백엔드를 고친 뒤 재반영할 수 있다.
+6. **DB 커밋 후** `DeleteMessage`. 순서가 반대면 장애 시 결과가 유실된다.
+7. 일시 오류(S3 5xx·스로틀, DB 연결 실패, 낙관적 락 충돌)는 메시지를 지우지 않는다 → 가시성 타임아웃(60초) 뒤 재수신, 5회 실패 시 결과 큐 DLQ(알람 `golf-result-events-dlq-not-empty`). S3 `NoSuchKey`(이벤트 후 객체 삭제)는 영구 오류로 보고 경고 로그 후 삭제한다.
+
+중복 결과 정책: 첫 종료 결과가 이긴다. 이미 `COMPLETED`인 분석에 `result.json` 이벤트가 다시 와도 덮어쓰지 않는다(같은 analysisId의 재실행은 같은 내용이라 차이가 없다). 유일한 예외는 위의 `ANALYSIS_TIMEOUT`.
+
+### 타임아웃 스위퍼 (`@Scheduled(fixedDelay = 60s)`)
+이벤트 유실·Lambda 크래시(DLQ행)는 결과 파일이 생기지 않으므로 아무 신호도 오지 않는다. 그래서 스위퍼가 정리한다.
+
+| 대상 | 조건 | 처리 |
+|---|---|---|
+| `PROCESSING` | `published_at + ANALYSIS_TIMEOUT_MINUTES`(기본 **120분**) 경과 | `markFailed(ANALYSIS_TIMEOUT, "분석 시간이 초과되었습니다…", retryable=true)` |
+| `PENDING` | `requested_at + 10분` 경과(발행 직전 프로세스 종료 등) | `markFailed(QUEUE_PUBLISH_FAILED, …, retryable=true)` |
+
+- 120분 근거: 분석 요청 큐 가시성 타임아웃 1800초 × `maxReceiveCount` 3 = 최악 90분 뒤 DLQ로 간다(architecture.md 6.1). 그 전에 FAILED로 바꾸면 정상 재시도 중인 작업을 잘못 실패시킨다. 큐 설정이 바뀌면 `ANALYSIS_TIMEOUT_MINUTES ≥ 가시성 타임아웃 × maxReceiveCount + 여유`로 맞춘다.
+- 스위퍼가 FAILED로 바꾼 뒤 늦게 결과가 오면 설계 결정 2의 예외로 결과가 반영된다.
+- EC2 1대 기준. 다중 인스턴스가 되면 ShedLock 등이 필요하다(현재 범위 밖).
+
+### 로컬 개발·테스트
+- 결과 큐에 S3 이벤트 형식 JSON을 직접 넣어 검증한다. 샘플(`result.json` 생성, `error.json` 생성, `s3:TestEvent`)은 `backend/src/test/resources/sqs/`에 둔다. LocalStack S3 → SQS 알림은 선택.
+
 ## MySQL을 택할 경우 차이 (한 줄 요약)
 
-`uuid`→`BINARY(16)`(또는 `CHAR(36)`), `jsonb`→`JSON`, `timestamptz`→`DATETIME(3)`(UTC 고정), **부분 인덱스 미지원**이라 진행 중 중복 방지는 애플리케이션 검사(+`SELECT ... FOR UPDATE`)로 대체해야 한다.
+`uuid`→`BINARY(16)`(또는 `CHAR(36)`), `jsonb`→`JSON`, `timestamptz`→`DATETIME(3)`(UTC 고정), **부분 인덱스 미지원**이라 진행 중 중복 방지·활성 기준 스윙 유일성은 애플리케이션 검사(+`SELECT ... FOR UPDATE`)로 대체해야 한다. (결정 002·클라우드 요청 B5에 따라 PostgreSQL로 확정 예정)
+
+## 변경 이력
+
+| 버전 | 날짜 | 내용 |
+|---|---|---|
+| 0.1.0 | 2026-12-01 | 초안 |
+| 0.2.0 | 2026-12-21 | 결정 003 반영. 결과 반영을 SQS 결과 큐 롱 폴링으로 확정(S3 주기 폴링 전제 제거), 멱등 규칙·`ANALYSIS_TIMEOUT` 덮어쓰기 예외·스위퍼(PROCESSING 120분 / PENDING 10분) 명시. `analysis_job`: `started_at` → `published_at`(PROCESSING = SQS 발행), `failure_retryable` 추가, `failure_message` 1000자. `analysis_result`: `summary` → `result_json`(result.json 전체), `detail_s3_key`·`updated_at` 추가. `reference_swing`: `video_s3_key` → `source_video_s3_key`(source.{ext}), `duration_ms` → `duration_sec`, `handedness` 추가, 유일성을 활성 행 부분 인덱스로. `swing_video`: `handedness` 추가, 크기 상한 209715200. 버킷 환경변수 `APP_S3_BUCKET` → `S3_MEDIA_BUCKET` |
