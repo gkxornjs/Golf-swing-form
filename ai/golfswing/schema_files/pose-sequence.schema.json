@@ -1,0 +1,131 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://golf-swing-form/ai/golfswing/schema_files/pose-sequence.schema.json",
+  "$comment": "AI 내부 사본 | contracts/pose/pose-sequence.md 0.2.0을 기계 검증용 JSON Schema로 옮긴 것. 계약 원본은 markdown이며 이 파일과 다르면 markdown이 우선한다. contracts/로 옮기는 것은 docs/agents/requests/ai-requests.md '2단계 발견'에 요청함.",
+  "title": "PoseSequence",
+  "type": "object",
+  "required": ["schemaVersion", "kind", "cameraView", "clubType", "handedness", "createdAt",
+               "extractor", "video", "joints", "normalization", "phases", "quality", "frames"],
+  "properties": {
+    "schemaVersion": {"type": "string", "pattern": "^0\\.\\d+\\.\\d+$"},
+    "kind": {"enum": ["REFERENCE", "USER"]},
+    "proGolferId": {"$ref": "#/$defs/uuid"},
+    "referenceSwingId": {"$ref": "#/$defs/uuid"},
+    "analysisId": {"$ref": "#/$defs/uuid"},
+    "cameraView": {"enum": ["FACE_ON", "DOWN_THE_LINE"]},
+    "clubType": {"enum": ["DRIVER", "IRON", "WEDGE"]},
+    "handedness": {"enum": ["RIGHT", "LEFT"]},
+    "createdAt": {"type": "string", "format": "date-time"},
+    "source": {
+      "type": "object",
+      "properties": {"description": {"type": "string"}, "url": {"type": "string"}}
+    },
+    "sourceVideo": {
+      "type": "object",
+      "required": ["key", "contentType"],
+      "properties": {
+        "key": {"type": "string", "pattern": "^references/[0-9a-f-]{36}/[0-9a-f-]{36}/source\\.(mp4|mov)$"},
+        "contentType": {"enum": ["video/mp4", "video/quicktime"]}
+      }
+    },
+    "extractor": {
+      "type": "object",
+      "required": ["pipelineVersion", "mediapipeVersion", "model"],
+      "properties": {
+        "pipelineVersion": {"type": "string"},
+        "mediapipeVersion": {"type": "string"},
+        "model": {"type": "string"}
+      }
+    },
+    "video": {
+      "type": "object",
+      "required": ["width", "height", "sourceFps", "fps", "frameStride", "frameCount", "durationSec"],
+      "properties": {
+        "width": {"type": "integer", "minimum": 1},
+        "height": {"type": "integer", "minimum": 1},
+        "sourceFps": {"type": "number", "exclusiveMinimum": 0},
+        "fps": {"type": "number", "exclusiveMinimum": 0},
+        "frameStride": {"type": "integer", "minimum": 1},
+        "frameCount": {"type": "integer", "minimum": 1},
+        "durationSec": {"type": "number", "minimum": 0}
+      }
+    },
+    "joints": {
+      "const": ["NOSE", "LEFT_SHOULDER", "RIGHT_SHOULDER", "LEFT_ELBOW", "RIGHT_ELBOW",
+                "LEFT_WRIST", "RIGHT_WRIST", "LEFT_HIP", "RIGHT_HIP",
+                "LEFT_KNEE", "RIGHT_KNEE", "LEFT_ANKLE", "RIGHT_ANKLE"]
+    },
+    "normalization": {
+      "type": "object",
+      "required": ["origin", "scaleTorsoLengthPx", "scaleSource", "yAxis"],
+      "properties": {
+        "origin": {"const": "PELVIS_CENTER"},
+        "scaleTorsoLengthPx": {"type": "number", "exclusiveMinimum": 0},
+        "scaleSource": {"const": "ADDRESS_MEDIAN"},
+        "yAxis": {"const": "UP"}
+      }
+    },
+    "phases": {
+      "type": "object",
+      "required": ["source", "events"],
+      "properties": {
+        "source": {"enum": ["AUTO", "MANUAL"]},
+        "events": {
+          "type": "object",
+          "required": ["ADDRESS", "TAKEAWAY_END", "TOP", "IMPACT", "FINISH"],
+          "additionalProperties": false,
+          "properties": {
+            "ADDRESS": {"type": "integer", "minimum": 0},
+            "TAKEAWAY_END": {"type": "integer", "minimum": 0},
+            "TOP": {"type": "integer", "minimum": 0},
+            "IMPACT": {"type": "integer", "minimum": 0},
+            "FINISH": {"type": "integer", "minimum": 0}
+          }
+        }
+      }
+    },
+    "quality": {
+      "type": "object",
+      "required": ["detectedFrameRatio", "interpolatedRatio"],
+      "properties": {
+        "detectedFrameRatio": {"type": "number", "minimum": 0, "maximum": 1},
+        "interpolatedRatio": {"type": "number", "minimum": 0, "maximum": 1}
+      }
+    },
+    "frames": {
+      "type": "object",
+      "required": ["timeSec", "detected", "image", "body", "visibility"],
+      "properties": {
+        "timeSec": {"type": "array", "items": {"type": "number", "minimum": 0}},
+        "detected": {"type": "array", "items": {"type": "boolean"}},
+        "image": {"type": "array", "items": {"$ref": "#/$defs/frame13"}},
+        "body": {"type": "array", "items": {"$ref": "#/$defs/frame13"}},
+        "visibility": {
+          "type": "array",
+          "items": {"type": "array", "minItems": 13, "maxItems": 13,
+                    "items": {"type": "number", "minimum": 0, "maximum": 1}}
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"kind": {"const": "REFERENCE"}}},
+      "then": {"required": ["proGolferId", "referenceSwingId"]}
+    },
+    {
+      "if": {"properties": {"kind": {"const": "USER"}}},
+      "then": {"required": ["analysisId"]}
+    }
+  ],
+  "$defs": {
+    "uuid": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"},
+    "point2": {
+      "oneOf": [
+        {"type": "array", "prefixItems": [{"type": "number"}, {"type": "number"}], "items": false, "minItems": 2},
+        {"type": "null"}
+      ]
+    },
+    "frame13": {"type": "array", "minItems": 13, "maxItems": 13, "items": {"$ref": "#/$defs/point2"}}
+  }
+}

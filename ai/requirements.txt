@@ -1,0 +1,12 @@
+# Runtime dependencies (local CLI and, later, the Lambda image).
+# mediapipe is installed separately with --no-deps to avoid opencv-contrib-python (libGL)
+# and sounddevice (pipeline.md section 11):
+#   pip install --no-deps mediapipe==1.2.3
+#   pip install -r requirements.txt
+absl-py>=2.1,<3
+flatbuffers>=24.3
+numpy>=1.26,<3
+opencv-python-headless>=4.9
+matplotlib>=3.8          # imported by mediapipe.tasks.python.vision; also used by `render`
+jsonschema>=4.21,<5
+referencing>=0.35

@@ -121,6 +121,23 @@ AI 계약: [`ai/docs/pipeline.md`](../../../ai/docs/pipeline.md) v0.2, [`analysi
 - 실패 화면: `error.json`의 `message`는 그대로 보여 줘도 되는 한국어 문장이다. `retryable`로 "다시 분석"/"다시 촬영"을 고른다(백엔드 API도 같은 이름 `failure.errorCode`·`failure.message`·`failure.retryable`을 쓴다, openapi 0.2.1). `FAILED`가 드물게 나중에 `COMPLETED`로 바뀔 수 있다(`result.json` 우선 규칙).
 - `reliability: LOW` 지표는 흐리게 또는 "참고용" 표시, "2D 영상 기반 추정치" 안내, `overallScore`는 실력 점수가 아니라는 안내가 필요하다.
 
+## 6. 2단계 발견 (로컬 CLI 구현 중, 2026-12-24)
+
+> 계약 파일은 고치지 않았다(규칙 1). 아래는 PM 결정이 필요한 제안이며, 구현은 현재 계약대로 동작한다.
+
+| # | 대상 | 발견 | 제안 | 영향 |
+|---|---|---|---|---|
+| P2-1 | `contracts/pose/pose-sequence.md` | pose.json 계약이 markdown뿐이라 기계 검증이 안 된다 | AI가 만든 JSON Schema 사본(`ai/golfswing/schema_files/pose-sequence.schema.json`)을 `contracts/pose/pose-sequence.schema.json`으로 올리는 계약 PR 승인 요청 | AI만 (백엔드는 키만 사용) |
+| P2-2 | `pose-sequence.md` 2.1 | 화면 녹화처럼 `--crop`으로 일부 영역만 추정할 때 좌표 기준이 문서에 없다 | "`image` 좌표와 `video.width/height`는 crop과 무관하게 **원본 프레임(회전 적용 후) 기준**"을 명시. 구현은 이미 이렇게 저장한다 | 프론트 오버레이(원본 영상 위) |
+| P2-3 | `pose-sequence.md` 5절 (minor) | crop·구간 잘라내기·스윙 자동 선택 정보가 pose.json에 남지 않아 기준 시퀀스 재현이 어렵다(지금은 CLI `--report` 파일에만 있음) | 선택 필드 추가(0.3.0): `video.crop {x,y,w,h}`, `video.trimSec {start,end}`, `phases.selection {confidence, candidateCount}` | AI만 |
+| P2-4 | `pose-sequence.md` 3·5절 `video.durationSec` | `--start/--end`로 자른 경우 원본 길이와 샘플 구간 길이가 다르다. 구현은 `frameCount / fps`(= 9절 예시 96/29.97 = 3.203)로 쓴다 | "샘플링된 구간의 길이"로 정의를 명시. 원본 길이가 필요하면 별도 필드 | 백엔드 `duration_sec` 의미 |
+| P2-5 | `analysis-result.schema.json` `detail.reference` / 시드 JSON | 화면 녹화 기준 영상(`source.mp4`)은 UI·자막이 섞여 있어 나란히 보기에 그대로 쓰기 어렵다 | 선택 필드 `detail.reference.video.crop {x,y,w,h}`(또는 시드 `sourceVideoCrop`)로 프론트가 영상 영역만 확대해 보여 주게 하거나, 기준 영상은 crop한 사본을 올리는 것으로 정한다(후자는 계약 변경 없음, AI 배치 옵션 추가) | 프론트·백엔드 |
+| P2-6 | `pipeline.md` 5절 (AI 문서, 반영함) | 실제 입력에 왜글·연습 스윙·연속 드릴이 있어 "최대 속도 ±3초 창" 휴리스틱으로는 스윙 1개를 안정적으로 못 고른다 | 후보 전체 평가 + 신뢰도 점수 방식으로 바꿨다(pipeline.md 13절). FINISH는 "속도 정착 또는 팔로스루 정점 중 먼저"로 확장 | 없음 |
+| P2-7 | `analysis-result.schema.json` `warnings` enum (minor) | 사용자 영상에 스윙 후보가 여러 개였는지, 선택 신뢰도가 낮은지 알릴 코드가 없다 | `MULTIPLE_SWINGS_DETECTED`(후보 2개 이상), `SWING_SELECTION_UNCERTAIN`(신뢰도 0.5 미만) 추가 검토 | 프론트 경고 문구 |
+| P2-8 | 클라우드 A9 / pipeline.md 10절 | **포즈 모델 파일을 받을 수 없어(다운로드 호스트 차단) 추론 시간은 아직 못 쟀다.** 디코딩만 측정: 720×1280 HEVC 229프레임 1.3초(5.6ms/프레임), 1080×1920 HEVC + crop·축소 242프레임 3.4~4.0초(14~16ms/프레임), 2코어 CPU | 모델 확보 후 `tests/test_real_videos.py`와 `extract -v` 로그의 `msPerFrame`으로 측정해 이 표를 갱신 | 클라우드 Lambda 설정 |
+| P2-9 | `pipeline.md` 11절 | `mediapipe==1.2.3` 휠(manylinux_2_28, py3-none)에서 API 확인: `from mediapipe.tasks.python import vision`, `BaseOptions`는 `mediapipe.tasks.python.core.base_options`, `mp.Image(image_format=mp.ImageFormat.SRGB, data=...)`, `mp.solutions` 없음. `vision` import 시 `cv2`·`matplotlib`이 실제로 import됨(설계 메모와 일치). OpenCV 5.0(FFmpeg 백엔드)은 HEVC 세로 영상을 회전 적용해 정상 디코딩 | 없음(기록) | 클라우드 Dockerfile |
+| P2-10 | 기준 영상 사용 권리 (PM) | 예시 프로 영상은 제3자 채널의 쇼츠를 촬영한 것이다 | `source.mp4` 업로드(`--copy-source`) 전에 사용 권리 확인 필요(pose-sequence.md 5절 `sourceVideo` 설명대로). 확인 전에는 pose.json만 등록 | PM |
+
 ## 변경 이력
 
 | 날짜 | 내용 |
@@ -128,3 +145,4 @@ AI 계약: [`ai/docs/pipeline.md`](../../../ai/docs/pipeline.md) v0.2, [`analysi
 | 2026-12-01 | 1단계 초안 |
 | 2026-12-21 | 결정 003 반영: 실패 `result.json` 주장과 `error.json` 제거 요청 철회, 처리 시작 알림 제안 철회, Lambda 시작값 수용, 클라우드·백엔드 요청 답변 표 정리, 남은 불일치(C1~C5)·새 요청(B-1~B-6) 추가 |
 | 2026-12-21 | **0.2.1 정합성 조정**(오케스트레이터): C1~C5·B-1~B-6 해결됨 표시, B-2를 통일 규칙 문장으로, 스위퍼 이름·값 `APP_ANALYSIS_TIMEOUT`=`PT120M`, `durationSec` 변환 서술 정정, 프론트 전달 사항에 API 필드 이름(`failure.errorCode`) 반영 |
+| 2026-12-24 | 2단계 로컬 CLI 구현 중 발견 사항(6절 P2-1~P2-10) 추가 |
