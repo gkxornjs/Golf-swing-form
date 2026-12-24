@@ -1,23 +1,27 @@
 ```
 status: draft
 owner: ai
-version: 0.2.0
+version: 0.3.0
 ```
 
 # 포즈 시퀀스 포맷 (`pose.json`)
 
-영상 1개에서 추출한 프레임별 관절 좌표 시퀀스 형식이다. **프로 기준 시퀀스와 사용자 시퀀스가 같은 형식**을 쓴다.
+영상 1개에서 추출한 프레임별 관절 좌표 시퀀스 형식이다. 분석 Lambda가 **성공한 분석마다 사용자 시퀀스를 저장**하고, 이 파일이 이후 분석에서 **이전 내 스윙 비교의 기준(baseline)** 이 된다(결정 [004](../../docs/decisions/004-rule-based-diagnosis.md) D4).
 
 | 용도 | S3 키 | 작성 | 읽기 |
 |---|---|---|---|
-| 프로 기준 시퀀스 | `references/{proGolferId}/{referenceSwingId}/pose.json` | AI 배치 스크립트(프로 추가 시 1회) | 분석 Lambda |
-| 프로 기준 영상 (이 포맷 아님, 참고) | `references/{proGolferId}/{referenceSwingId}/source.{ext}` (`{ext}` ∈ `mp4`, `mov`) | AI 배치 스크립트가 pose.json과 함께 업로드 | 백엔드(나란히 보기용 presigned GET), 재추출 |
-| 사용자 시퀀스(선택) | 요청 메시지 `output.prefix` + `pose.json` (= `results/{analysisId}/pose.json`) | 분석 Lambda | 재분석·디버깅 (백엔드는 읽지 않아도 됨) |
+| 사용자 시퀀스 (**성공 시 항상**) | 요청 메시지 `output.prefix` + `pose.json` (= `results/{analysisId}/pose.json`) | 분석 Lambda | 분석 Lambda(다음 분석의 baseline), 재분석·디버깅. 백엔드는 키만 안다 |
+| baseline (이전 분석의 사용자 시퀀스) | 요청 메시지 `baseline.key` = `results/{baselineAnalysisId}/pose.json` | (위 행의 파일 그대로) | 분석 Lambda — 요청에 `baseline`이 있을 때만 |
+| ~~프로 기준 시퀀스·영상~~ (보류) | `references/{proGolferId}/{referenceSwingId}/pose.json`, `source.{ext}` | — | 결정 004 D3로 **1차 범위에서 보류**. 형식(`kind: REFERENCE`)과 9절 배치 출력은 재도입 대비로만 남긴다 |
 
-S3 버킷·키 규칙의 최종 소유는 클라우드 영역(`contracts/storage/s3-keys.md`)이며, 위 키는 그 문서와 결정 003 D5(기준 영상 키 `source.{ext}` 통일)를 따른다.
+- **저장 보장**: 0.3.0 Lambda는 분석이 성공하면 `pose.json` → `detail.json` → `result.json` 순서로 쓴다. 따라서 `result.json`이 있는(백엔드가 `COMPLETED`로 반영한) 분석은 `pose.json`이 있다. 실패(`error.json`)한 분석은 `pose.json`을 쓰지 않는다. `result.json`의 `poseRef.key`에 위치가 실린다.
+- `results/`는 수명주기 삭제가 없다(`s3-keys.md` 6절). 사용자가 분석을 삭제하면 `pose.json`도 함께 지워지고, 그 분석은 더는 baseline으로 쓸 수 없다(Lambda는 `BASELINE_NOT_FOUND` 경고를 남기고 진단만 한다).
+- 0.3.0 이전(0.2.x Lambda)에 완료된 분석에는 `pose.json`이 없을 수 있다. 백엔드는 baseline 후보를 0.3.0 이후 완료 분석으로 제한하거나, 없으면 같은 경고로 처리된다.
+
+S3 버킷·키 규칙의 최종 소유는 클라우드 영역(`contracts/storage/s3-keys.md`)이다(`results/{analysisId}/{name}.json` 부속 파일 행).
 처리 과정의 근거는 [`ai/docs/pipeline.md`](../../ai/docs/pipeline.md)를 본다.
 
-백엔드가 알아야 하는 것은 **키 위치뿐**이다. 내용은 AI 영역 내부에서만 해석한다. 단, 백엔드의 `ReferenceSwing` 메타데이터(`cameraView`, `clubType`, `handedness`)는 이 파일의 값과 일치해야 한다.
+백엔드가 알아야 하는 것은 **키 위치뿐**이다. 내용은 AI 영역 내부에서만 해석한다. baseline으로 쓸 분석을 고를 때는 백엔드 DB의 분석 메타데이터(`cameraView`, `clubType`)가 같은 것을 권장한다(촬영 각도가 다르면 비교를 건너뛴다).
 
 ---
 
@@ -51,7 +55,7 @@ MediaPipe Pose Landmarker의 33개 랜드마크 중 13개만 사용한다. 파�
 ```
 (`NOSE`는 점으로만 그린다.)
 
-관절 목록이나 순서를 바꾸면 **major 버전**을 올린다(기존 기준 시퀀스를 모두 재생성해야 하므로).
+관절 목록이나 순서를 바꾸면 **major 버전**을 올린다(이전 분석의 `pose.json`을 baseline으로 쓸 수 없게 되므로).
 
 ## 2. 좌표계
 
@@ -66,7 +70,7 @@ MediaPipe Pose Landmarker의 33개 랜드마크 중 13개만 사용한다. 파�
 - 스케일 = **몸통 길이 S**(어깨 중점–골반 중점 픽셀 거리의 어드레스 구간 중앙값). 영상 전체에 상수 하나. 즉 단위는 "몸통 길이".
 - 축: x는 이미지 오른쪽 +, **y는 위쪽 +** (이미지 y를 뒤집음).
 - 식: `bx = (px − pelvisPx) / S`, `by = −(py − pelvisPy) / S`
-- 미러링·타깃 방향 맞춤은 **하지 않은 상태**로 저장한다(비교 단계에서 처리).
+- 미러링·타깃 방향 맞춤은 **하지 않은 상태**로 저장한다(baseline 비교 단계에서 처리).
 - 용도: 체격·카메라 거리 차이를 제거한 비교, DTW.
 
 ### 2.3 결측과 신뢰도
@@ -92,24 +96,24 @@ MediaPipe Pose Landmarker의 33개 랜드마크 중 13개만 사용한다. 파�
 
 - `phases.events`: 이벤트 → 프레임 인덱스. 항상 `ADDRESS < TAKEAWAY_END < TOP < IMPACT ≤ FINISH`.
 - 구간: `TAKEAWAY`[ADDRESS, TAKEAWAY_END], `BACKSWING`[TAKEAWAY_END, TOP], `DOWNSWING`[TOP, IMPACT], `FOLLOW_THROUGH`[IMPACT, FINISH] (양 끝 포함).
-- `phases.source`: `AUTO`(휴리스틱) 또는 `MANUAL`(사람이 확인·수정). 기준 시퀀스는 `MANUAL`을 권장한다.
+- `phases.source`: `AUTO`(휴리스틱) 또는 `MANUAL`(사람이 확인·수정). 분석 Lambda가 쓰는 사용자 시퀀스는 항상 `AUTO`. `MANUAL`은 보류된 프로 기준 시퀀스용.
 
 ## 5. 필드 정의
 
 | 필드 | 타입 | 필수 | 설명 |
 |---|---|---|---|
-| `schemaVersion` | string | O | 이 포맷의 버전. 현재 `"0.2.0"` |
-| `kind` | `REFERENCE` \| `USER` | O | |
+| `schemaVersion` | string | O | 이 포맷의 버전. 현재 `"0.3.0"` |
+| `kind` | `USER` \| `REFERENCE` | O | 분석 Lambda는 항상 `USER`. `REFERENCE`는 보류(재도입 대비) |
 | `proGolferId` | UUID | REFERENCE일 때 O | |
 | `referenceSwingId` | UUID | REFERENCE일 때 O | |
 | `analysisId` | UUID | USER일 때 O | |
-| `cameraView` | `FACE_ON` \| `DOWN_THE_LINE` | O | 비교 시 사용자 요청과 같아야 함 |
+| `cameraView` | `FACE_ON` \| `DOWN_THE_LINE` | O | 요청 값. baseline으로 쓸 때 현재 요청과 다르면 비교를 건너뜀(`BASELINE_VIEW_MISMATCH` 경고) |
 | `clubType` | `DRIVER` \| `IRON` \| `WEDGE` | O | |
-| `handedness` | `RIGHT` \| `LEFT` | O | 골퍼 손잡이. 사용자 시퀀스는 요청에 값이 없으면 `RIGHT` |
+| `handedness` | `RIGHT` \| `LEFT` | O | 골퍼 손잡이. 요청에 값이 없으면 `RIGHT`. baseline과 다르면 좌우 반전해 비교 |
 | `createdAt` | ISO-8601 UTC | O | |
 | `source` | object | X | 기준 시퀀스의 원본 영상 출처 메모 (`description`, `url`). 사람이 읽는 메모용 |
 | `sourceVideo` | object | X | (0.2.0 추가, REFERENCE 전용) 같은 폴더에 업로드한 기준 영상: `key`(`references/{proGolferId}/{referenceSwingId}/source.{ext}`), `contentType`(`video/mp4` \| `video/quicktime`). 영상을 올리지 않았으면 생략. 영상 사용 권리는 PM이 확인한다 |
-| `extractor` | object | O | `pipelineVersion`, `mediapipeVersion`, `model`(`pose_landmarker_full` 등). 사용자와 기준의 `model`이 다르면 경고 |
+| `extractor` | object | O | `pipelineVersion`, `mediapipeVersion`, `model`(`pose_landmarker_full` 등). 현재와 baseline의 `model`이 다르면 경고(`BASELINE_MODEL_MISMATCH`) |
 | `video` | object | O | `width`, `height`(회전 적용 후 px), `sourceFps`, `fps`, `frameStride`, `frameCount`, `durationSec`(**초, 소수** — 결정 003 D5. 백엔드가 ms가 필요하면 `round(durationSec·1000)`으로 변환) |
 | `joints` | string[13] | O | 1절의 이름 순서 그대로(자기 기술용·검증용) |
 | `normalization` | object | O | `origin: "PELVIS_CENTER"`, `scaleTorsoLengthPx`(S), `scaleSource: "ADDRESS_MEDIAN"`, `yAxis: "UP"` |
@@ -127,29 +131,21 @@ MediaPipe Pose Landmarker의 33개 랜드마크 중 13개만 사용한다. 파�
 | `body` | ([x, y] \| null)[F][13] | 2.2 좌표, 소수 3자리 |
 | `visibility` | number[F][13] | 0~1, 소수 2자리 |
 
-## 6. 예시 (기준 시퀀스, 프레임 3개만 표시)
+## 6. 예시 (사용자 시퀀스, 프레임 3개만 표시)
 
-`references/7d1f6b0e-2c4a-4a8e-9a51-3f0c2b6d9e11/c3a9e2f4-5b7d-4e1a-8f20-6d4b1a9c7e35/pose.json`
+`results/5b2e7c1a-9d3f-4f6e-8a1b-2c4d6e8f0a12/pose.json`
 
 ```json
 {
-  "schemaVersion": "0.2.0",
-  "kind": "REFERENCE",
-  "proGolferId": "7d1f6b0e-2c4a-4a8e-9a51-3f0c2b6d9e11",
-  "referenceSwingId": "c3a9e2f4-5b7d-4e1a-8f20-6d4b1a9c7e35",
+  "schemaVersion": "0.3.0",
+  "kind": "USER",
+  "analysisId": "5b2e7c1a-9d3f-4f6e-8a1b-2c4d6e8f0a12",
   "cameraView": "FACE_ON",
   "clubType": "DRIVER",
   "handedness": "RIGHT",
-  "createdAt": "2026-12-01T09:00:00Z",
-  "source": {
-    "description": "정면 촬영, 드라이버"
-  },
-  "sourceVideo": {
-    "key": "references/7d1f6b0e-2c4a-4a8e-9a51-3f0c2b6d9e11/c3a9e2f4-5b7d-4e1a-8f20-6d4b1a9c7e35/source.mp4",
-    "contentType": "video/mp4"
-  },
+  "createdAt": "2026-12-24T05:43:38Z",
   "extractor": {
-    "pipelineVersion": "0.2.0",
+    "pipelineVersion": "0.3.0",
     "mediapipeVersion": "1.2.3",
     "model": "pose_landmarker_full"
   },
@@ -174,7 +170,7 @@ MediaPipe Pose Landmarker의 33개 랜드마크 중 13개만 사용한다. 파�
     "yAxis": "UP"
   },
   "phases": {
-    "source": "MANUAL",
+    "source": "AUTO",
     "events": { "ADDRESS": 0, "TAKEAWAY_END": 1, "TOP": 1, "IMPACT": 2, "FINISH": 2 }
   },
   "quality": { "detectedFrameRatio": 1.0, "interpolatedRatio": 0.0 },
@@ -205,14 +201,16 @@ MediaPipe Pose Landmarker의 33개 랜드마크 중 13개만 사용한다. 파�
 ## 7. 크기
 
 - 프레임당 약 0.4~0.5KB → 5초(150프레임) 약 60~80KB, 15초(450프레임) 약 200~250KB. gzip 시 1/3 안팎.
-- 기준 시퀀스는 분석 Lambda가 웜 컨테이너의 `/tmp`에 (키 + ETag 기준으로) 캐시한다.
+- baseline 시퀀스는 분석마다 다르고 한 번만 읽으므로 캐시하지 않는다(요청당 GET 1회, 수백 KB).
 
 ## 8. 버전 규칙
 
 - 필드 추가(선택 필드): minor. 필드 의미·좌표계·관절 목록 변경: major(기준 시퀀스 재생성 필요).
-- Lambda는 `schemaVersion`의 major가 다르면 `REFERENCE_INVALID`로 실패 처리한다(`error.json`). 0.1.0으로 만든 기준 시퀀스는 0.2.0 Lambda에서 그대로 읽힌다(`sourceVideo`만 없음).
+- Lambda는 baseline `pose.json`의 `schemaVersion` major가 다르거나 형식이 맞지 않으면 **실패하지 않고** 비교만 건너뛴다(`result.json` 경고 `BASELINE_INVALID`, 진단 결과는 정상). 0.2.0으로 쓴 사용자 시퀀스는 0.3.0 Lambda에서 그대로 읽힌다(필드 변경 없음).
 
-## 9. 기준 시퀀스 등록 배치 (백엔드 시드용 출력)
+## 9. (보류) 프로 기준 시퀀스 등록 배치
+
+> 결정 004 D3로 프로 스윙 비교를 보류했다. 아래 내용은 재도입 대비 기록이며 1차 구현 대상이 아니다. 백엔드 시드·`references/` 업로드도 1차에서는 하지 않는다.
 
 - 배치는 PM 로컬에서 PM 자격 증명으로 실행한다. 버킷 이름·AWS 프로필은 CLI 인자 또는 환경변수(`S3_MEDIA_BUCKET`, `AWS_PROFILE`)로 받는다.
 - **ID는 배치가 UUID v4(소문자)로 생성한다.** 기존 프로에 스윙을 추가할 때는 `proGolferId`를 인자로 받는다.
@@ -243,3 +241,4 @@ MediaPipe Pose Landmarker의 33개 랜드마크 중 13개만 사용한다. 파�
 |---|---|---|
 | 0.1.0 | 2026-12-01 | 초안 |
 | 0.2.0 | 2026-12-21 | 결정 003 반영: 기준 영상 키 `source.{ext}` 명시와 선택 필드 `sourceVideo` 추가, 사용자 시퀀스 키를 `output.prefix` 기준으로 변경, `durationSec`(초) 유지 명시, 기준 시퀀스 등록 배치 출력 형식(9절) 추가 |
+| 0.3.0 | 2026-12-24 | 결정 004 반영: 사용자 `pose.json`(`results/{analysisId}/pose.json`)을 **성공 시 항상 저장**(저장 순서 pose → detail → result)하고 이전 분석의 이 파일을 baseline으로 사용. 프로 기준 시퀀스(`references/`, `kind: REFERENCE`, 9절 배치)는 보류로 표시. baseline 형식·버전 불일치는 실패가 아닌 경고(`BASELINE_INVALID`), 기준 캐시 제거, 예시를 사용자 시퀀스로 교체. 필드 형식 변경 없음 |

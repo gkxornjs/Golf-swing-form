@@ -1,33 +1,34 @@
-# AI 분석 파이프라인 설계 (v0.2, 1단계 초안)
+# AI 분석 파이프라인 설계 (v0.3, 결정 004 반영)
 
-사용자 스윙 영상 1개와 프로 기준 포즈 시퀀스 1개를 받아, 시간 정렬 후 구간별 관절 각도·위치 차이를 계산해 결과 JSON을 만드는 과정이다.
-관련 계약: [`contracts/pose/pose-sequence.md`](../../contracts/pose/pose-sequence.md), [`contracts/messages/analysis-result.schema.json`](../../contracts/messages/analysis-result.schema.json)(성공), [`contracts/messages/analysis-error.schema.json`](../../contracts/messages/analysis-error.schema.json)(실패), 입력은 백엔드 소유 [`contracts/messages/analysis-request.schema.json`](../../contracts/messages/analysis-request.schema.json)
-기준 결정: [`docs/decisions/003-phase1-pm-decisions.md`](../../docs/decisions/003-phase1-pm-decisions.md) (D1 결과 반영 A, D2 `error.json` 분리, D3 15초·200MiB, D5 기타)
+사용자 스윙 영상 1개를 받아 포즈를 추출하고, 스윙 구간을 나눈 뒤 **지표별 일반 범위 규칙으로 진단(판정·피드백)** 한 결과 JSON을 만드는 과정이다. 요청에 이전 분석(baseline)이 있으면 그 포즈 시퀀스와 DTW로 정렬해 **이전 내 스윙과의 차이**를 덤으로 계산한다.
+관련 계약: [`contracts/rules/swing-metrics.md`](../../contracts/rules/swing-metrics.md)(진단 규칙), [`contracts/pose/pose-sequence.md`](../../contracts/pose/pose-sequence.md), [`contracts/messages/analysis-result.schema.json`](../../contracts/messages/analysis-result.schema.json)(성공), [`contracts/messages/analysis-error.schema.json`](../../contracts/messages/analysis-error.schema.json)(실패), 입력은 백엔드 소유 [`contracts/messages/analysis-request.schema.json`](../../contracts/messages/analysis-request.schema.json)
+기준 결정: [`docs/decisions/003-phase1-pm-decisions.md`](../../docs/decisions/003-phase1-pm-decisions.md) (D1 결과 반영 A, D2 `error.json` 분리, D3 15초·200MiB, D5 기타), [`docs/decisions/004-rule-based-diagnosis.md`](../../docs/decisions/004-rule-based-diagnosis.md) (D1 규칙 기반 진단, D2 뷰별 지표, D3 래그·프로 비교 보류, D4 이전 스윙 비교 선택)
 
 ## 0. 전제와 한계 (먼저 읽을 것)
 
-- **2D 단일 카메라**다. MediaPipe가 z(깊이)도 내주지만 단안 영상에서 추정한 값이라 골프처럼 몸이 카메라 축 방향으로 회전하는 동작에서는 믿기 어렵다. v0.1은 **이미지 평면(x, y) 좌표만** 사용한다. 따라서 모든 각도는 "실제 3D 관절 각도"가 아니라 "카메라에 투영된 각도"다. 결과 화면에도 이 점을 표시해야 한다(결과의 `reliability` 필드).
-- 같은 지표라도 **촬영 각도(FACE_ON / DOWN_THE_LINE)에 따라 측정 가능 여부와 신뢰도가 다르다** (5절 표). 사용자 영상과 기준 시퀀스의 `cameraView`가 다르면 비교하지 않는다(`CAMERA_VIEW_MISMATCH`).
-- 촬영 조건이 비슷해야 비교가 의미 있다: 삼각대 고정, 전신이 화면 안, 카메라 높이 대략 허리~가슴, 정면(FACE_ON)은 몸통 정면에서, 후방(DOWN_THE_LINE)은 타깃 라인 뒤에서. 카메라가 비스듬하면 각도 값이 체계적으로 틀어진다(보정하지 않음).
+- **2D 단일 카메라**다. MediaPipe가 z(깊이)도 내주지만 단안 영상에서 추정한 값이라 골프처럼 몸이 카메라 축 방향으로 회전하는 동작에서는 믿기 어렵다. v0.1은 **이미지 평면(x, y) 좌표만** 사용한다. 따라서 모든 각도는 "실제 3D 관절 각도"가 아니라 "카메라에 투영된 각도"다. 결과 화면에도 이 점을 표시해야 한다(결과 `checks[].confidence`, 시계열 `confidence`).
+- 같은 지표라도 **촬영 각도(FACE_ON / DOWN_THE_LINE)에 따라 측정 가능 여부와 신뢰도가 다르다** (6절 표, `swing-metrics.md` 3절). 현재 영상과 baseline의 `cameraView`가 다르면 baseline 비교만 건너뛴다(경고 `BASELINE_VIEW_MISMATCH`, 진단은 정상).
+- 촬영 조건이 규칙의 전제다(`swing-metrics.md` 7절): 삼각대 고정, 전신이 화면 안, 카메라 높이 대략 허리~가슴, 정면(FACE_ON)은 몸통 정면에서, 후방(DOWN_THE_LINE)은 타깃 라인 뒤에서. 카메라가 비스듬하거나 기울면 각도 값이 체계적으로 틀어진다(보정하지 않음, 열린 문제). 방송 화면 녹화처럼 카메라가 움직이는 영상은 어드레스 기준 변위 지표가 무효다.
 - MediaPipe는 일반 동작으로 학습된 모델이라 **임팩트 전후(빠른 팔 움직임, 모션 블러)와 백스윙 탑(팔이 머리·몸에 겹침)에서 손목·팔꿈치 오차가 커진다.** 클럽은 추적하지 않는다(클럽 헤드 궤적·페이스 각도는 범위 밖).
 - 골반(hip) 랜드마크는 옷 위에서 추정되는 점이라 어깨보다 부정확하다. 골반 회전 관련 지표는 신뢰도를 낮게 둔다.
-- 손잡이(오른손/왼손 골퍼)에 따라 리드(타깃 쪽) 팔·다리가 바뀐다. 분석 요청 메시지의 선택 필드 `handedness.user`를 쓰고, 없으면 **RIGHT로 가정**한다(경고 `HANDEDNESS_ASSUMED`). 기준 손잡이는 `pose.json` 값을 쓴다.
+- 손잡이(오른손/왼손 골퍼)에 따라 리드(타깃 쪽) 팔·다리가 바뀐다. 분석 요청 메시지의 선택 필드 `handedness.user`를 쓰고, 없으면 **RIGHT로 가정**한다(경고 `HANDEDNESS_ASSUMED`). baseline 손잡이는 baseline `pose.json` 값을 쓴다.
 
 ## 1. 전체 흐름
 
 ```
-SQS 메시지 수신 (analysisId, video{bucket,key}, reference{bucket,key}, output{bucket,prefix}, cameraView, clubType, handedness?)
+SQS 메시지 수신 (analysisId, video{bucket,key}, output{bucket,prefix}, cameraView, clubType, handedness?, baseline{analysisId,bucket,key}?)
   │
-  ├─ (1) 입력 검증(1.1) · HeadObject로 크기 확인 · S3에서 영상 다운로드(/tmp) · 기준 pose.json 로드(웜 컨테이너 캐시)
+  ├─ (1) 입력 검증(1.1) · HeadObject로 크기 확인 · S3에서 영상 다운로드(/tmp)
   ├─ (2) 영상 디코딩 + 프레임 샘플링 (≤30fps)
   ├─ (3) MediaPipe Pose Landmarker (VIDEO 모드) → 33개 랜드마크 중 13개 사용
   ├─ (4) 결측 처리(visibility 임계값) → 짧은 구간 선형 보간 → 스무딩
   ├─ (5) 정규화 (골반 중심 원점, 몸통 길이 스케일, y축 위쪽)
   ├─ (6) 스윙 구간 분할 (ADDRESS / TAKEAWAY_END / TOP / IMPACT / FINISH 이벤트)
-  ├─ (7) 특징 추출 (관절 각도·변위, 촬영 각도별 지표 선택)
-  ├─ (8) 구간별 DTW 정렬 (이벤트를 앵커로 쓰는 piecewise DTW)
-  ├─ (9) 구간별·키프레임별 차이 계산, 템포, 하이라이트
-  └─ (10) 성공: {prefix}detail.json → {prefix}result.json 순서로 저장
+  ├─ (7) 특징 추출: 시계열 지표(seriesId, 6절) + 템포
+  ├─ (8) ★ 규칙 평가: swing-metrics.md 규칙으로 checks[] 판정·피드백, summary(판정 개수·상위 개선 포인트·점수) (6.1절)
+  ├─ (9) [baseline 있을 때만] baseline pose.json 로드 → 구간별 DTW 정렬 → 차이 계산 → baselineComparison (7·8절)
+  │       baseline 실패(없음·형식 불일치·촬영 각도 다름)는 비교만 건너뛰고 경고 BASELINE_*
+  └─ (10) 성공: {prefix}pose.json → {prefix}detail.json → {prefix}result.json 순서로 저장
            처리된 실패(어느 단계든): {prefix}error.json 하나만 저장
 ```
 
@@ -35,24 +36,27 @@ SQS 메시지 수신 (analysisId, video{bucket,key}, reference{bucket,key}, outp
 
 - 핸들러는 `Records[0].body`(배치 크기 1)를 JSON으로 파싱한다. 모르는 필드는 무시한다(tolerant reader).
 - **결과 키는 메시지의 `output.prefix`를 기준으로 만든다.** 키 규칙을 코드에 하드코딩하지 않는다.
-  - 성공: `{prefix}detail.json`, `{prefix}result.json` / 실패: `{prefix}error.json` / 선택: `{prefix}pose.json`
-  - `prefix`는 `results/{analysisId}/`와 정확히 같아야 하고 `/`로 끝나야 한다. `output.bucket`·`video.bucket`·`reference.bucket`은 환경변수 `S3_MEDIA_BUCKET`과 같아야 한다.
+  - 성공: `{prefix}pose.json`, `{prefix}detail.json`, `{prefix}result.json` / 실패: `{prefix}error.json`
+  - `prefix`는 `results/{analysisId}/`와 정확히 같아야 하고 `/`로 끝나야 한다. `output.bucket`·`video.bucket`·(있으면) `baseline.bucket`은 환경변수 `S3_MEDIA_BUCKET`과 같아야 한다.
+  - 요청에 0.2.x의 `reference`·`referenceSwingId`가 남아 있어도 무시한다(tolerant reader).
 - 검증 순서와 처리:
 
 | 검사 | 실패 시 |
 |---|---|
 | 본문이 JSON이 아니거나 `analysisId`·`output`을 읽을 수 없음, `output.bucket ≠ S3_MEDIA_BUCKET`, `output.prefix ≠ results/{analysisId}/` | 결과를 쓸 위치를 믿을 수 없으므로 **아무것도 쓰지 않고 예외** → SQS 재시도 후 DLQ(알람) → 백엔드 스위퍼가 FAILED |
-| 요청 `schemaVersion` 불일치(1.0 이후는 major 비교, 0.x 동안은 major.minor 비교 — 현재 `0.2.x`만 처리. 0.1→0.2에서 `output` 형식이 바뀌었기 때문), 필수 필드 누락·형식 위반, `video.bucket`/`reference.bucket ≠ S3_MEDIA_BUCKET`, `video.key`가 `uploads/`·`reference.key`가 `references/`로 시작하지 않음 | `error.json` `INVALID_REQUEST` |
+| 요청 `schemaVersion` 불일치(1.0 이후는 major 비교, 0.x 동안은 major.minor 비교 — 0.3 Lambda는 `0.3.x`만 처리. 0.2→0.3에서 `reference` 필수가 선택 `baseline`으로 바뀌었기 때문), 필수 필드 누락·형식 위반, `video.bucket`/`baseline.bucket ≠ S3_MEDIA_BUCKET`, `video.key`가 `uploads/`로 시작하지 않음, `baseline.key`가 `results/{uuid}/pose.json` 형식이 아니거나 그 uuid ≠ `baseline.analysisId`, `baseline.analysisId` = 요청 `analysisId` | `error.json` `INVALID_REQUEST` |
 | `HeadObject(video)` 404 | `VIDEO_NOT_FOUND` |
 | `ContentLength > MAX_VIDEO_BYTES`(209,715,200 = 200MiB) — 다운로드하지 않음 | `VIDEO_UNSUPPORTED` (`detail.sizeBytes`) |
-| 기준 `pose.json` 404 / 형식·major 불일치 | `REFERENCE_NOT_FOUND` / `REFERENCE_INVALID` |
-| 요청 `cameraView` ≠ 기준 `cameraView` | `CAMERA_VIEW_MISMATCH` |
+| (baseline 있을 때) baseline `pose.json` 404·403 / 형식·major 불일치 / `cameraView` 다름 | **실패 아님.** 진단은 계속하고 비교만 건너뜀 → `result.json` 경고 `BASELINE_NOT_FOUND` / `BASELINE_INVALID` / `BASELINE_VIEW_MISMATCH`, `baselineComparison` 없음 |
 
 - 첫 행을 제외한 검사, 2절(길이·fps)과 4·5절(품질 게이트)의 실패는 모두 `error.json`을 쓰고 **정상 종료**한다(메시지 삭제, 재시도 없음).
 
-### 1.2 기준 시퀀스
+### 1.2 baseline(이전 내 스윙) 시퀀스 — 결정 004 D4
 
-기준(프로) 시퀀스는 같은 (2)~(6) 코드를 **오프라인 배치 스크립트**로 1회 돌려 `references/{proGolferId}/{referenceSwingId}/pose.json`으로 저장하고, 나란히 보기용 원본 영상은 같은 폴더의 `source.{ext}`(`mp4`/`mov`)로 올린다(결정 003 D5, 배치 출력은 `contracts/pose/pose-sequence.md` 9절). 기준 시퀀스는 구간 경계를 사람이 확인·수정할 수 있다(`phases.source: MANUAL`). 런타임에는 기준 영상을 다시 처리하지 않는다.
+- baseline = 사용자가 고른 **이전 분석의 `results/{baselineAnalysisId}/pose.json`**. 0.3 Lambda가 성공한 분석마다 쓰는 파일이다(`pose-sequence.md` 0.3.0). 원본 영상은 30일 후 지워져도 `pose.json`은 남는다.
+- baseline은 요청마다 다르므로 캐시하지 않는다. 읽기 권한은 `results/*/pose.json` GET만 필요하다(클라우드 요청).
+- baseline 단계의 실패는 분석 실패로 만들지 않는다(1.1 표 마지막 행). 진단이 핵심 기능이고 비교는 덤이기 때문이다.
+- 이전 0.2 설계의 프로 기준 시퀀스 배치(`references/`)는 보류(004 D3). 코드(배치 CLI)는 남겨 두되 1차 배포 경로에서 쓰지 않는다.
 
 ## 2. 영상 디코딩과 프레임 샘플링
 
@@ -84,7 +88,7 @@ SQS 메시지 수신 (analysisId, video{bucket,key}, reference{bucket,key}, outp
 | **full** | 중간 | **채택.** Lambda CPU(1~2 vCPU)에서 5초 영상이 10초 안팎으로 처리될 것으로 예상되고 정확도·속도 균형이 가장 좋음 |
 | heavy | 가장 정확, 레거시 벤치마크 기준 full 대비 지연 약 1.5~2배(GPU 기준) | CPU에서 지연이 더 벌어질 가능성. 2단계에서 정확도 개선 폭이 크면 재검토 |
 
-- **사용자·기준 시퀀스 모두 같은 모델(full)로 추출한다.** 모델이 다르면 같은 자세라도 랜드마크 위치에 체계적 편차가 생겨 비교 결과에 섞인다. 기준 시퀀스는 오프라인이라 heavy를 쓸 수도 있지만 일관성을 우선한다. 사용한 모델·MediaPipe 버전은 `pose.json`의 `extractor`에 기록하고, 다르면 경고를 남긴다.
+- **모든 시퀀스를 같은 모델(full)로 추출한다.** 모델이 다르면 같은 자세라도 랜드마크 위치에 체계적 편차가 생겨 baseline 비교와 규칙 범위 판정에 섞인다. 사용한 모델·MediaPipe 버전은 `pose.json`의 `extractor`에 기록하고, baseline과 다르면 경고(`BASELINE_MODEL_MISMATCH`)를 남긴다. 모델을 바꾸면 규칙 범위(특히 경계 근처)를 다시 점검한다.
 - 모델 파일(`pose_landmarker_full.task`, 수 MB)은 **컨테이너 이미지에 포함**한다(런타임 다운로드 금지). 버전 고정 URL로 빌드 시점에 받는다.
 
 ### 사용하는 랜드마크 (13개)
@@ -119,9 +123,9 @@ MediaPipe의 left/right는 **사람 기준(해부학적)** 좌우다.
 5. 골반 중심의 이동(스웨이 등)은 원점에서 사라지므로, 변위 지표는 "어드레스 프레임 골반 위치 기준 픽셀 변위 / S"로 별도 계산한다.
 
 ### 방향 정규화 (손잡이 · 타깃 방향)
-- 저장되는 좌표는 영상 그대로(미러링하지 않음)다. 비교 단계에서만 정렬한다.
+- 저장되는 좌표는 영상 그대로(미러링하지 않음)다. 규칙 평가는 손잡이·타깃 방향 부호를 지표 계산에 반영하고, baseline 비교 단계에서만 좌표를 정렬한다.
 - **타깃 방향 부호**는 영상에서 자동 추정한다: FACE_ON은 어드레스에서 트레일 어깨 → 리드 어깨의 x 방향, DOWN_THE_LINE은 어드레스에서 골반 중심 → 손 중점의 x 방향(볼 쪽 = "전방").
-- 사용자와 기준의 손잡이가 다르면(왼손 사용자 vs 오른손 프로) 사용자 좌표를 x 반전하고 left/right 라벨을 맞바꿔 비교한다. 결과의 `summary.orientation.mirrored`에 기록한다.
+- 현재와 baseline의 손잡이가 다르면 현재 좌표를 x 반전하고 left/right 라벨을 맞바꿔 비교한다. 결과의 `baselineComparison.orientation.mirrored`에 기록한다.
 
 ## 5. 스윙 구간 분할 (휴리스틱)
 
@@ -140,7 +144,7 @@ MediaPipe의 left/right는 **사람 기준(해부학적)** 좌우다.
 - 순서 검증: ADDRESS < TAKEAWAY_END < TOP < IMPACT ≤ FINISH 이고, 백스윙(ADDRESS→TOP) 0.4~2.0초, 다운스윙(TOP→IMPACT) 0.15~0.6초 범위를 벗어나면 `SWING_NOT_DETECTED`.
 - 구간(phase)은 이벤트 사이 구간이다: `TAKEAWAY`[ADDRESS, TAKEAWAY_END], `BACKSWING`[TAKEAWAY_END, TOP], `DOWNSWING`[TOP, IMPACT], `FOLLOW_THROUGH`[IMPACT, FINISH].
 - 키프레임 비교는 ADDRESS / TOP / IMPACT / FINISH 4개 시점에서 한다(TAKEAWAY_END는 경계용).
-- 기준 시퀀스는 같은 휴리스틱으로 자동 분할한 뒤 사람이 영상을 보며 확인·수정한다.
+- 사용자 시퀀스(따라서 baseline도)는 항상 자동 분할(`phases.source: AUTO`)이다. FINISH가 팔로스루 도중으로 이르게 잡히는 사례가 있다(실측: 임팩트 0.2초 뒤) → 12절 열린 문제.
 
 ## 6. 특징 추출
 
@@ -160,13 +164,31 @@ MediaPipe의 left/right는 **사람 기준(해부학적)** 좌우다.
 | `PELVIS_SWAY` | 골반 중심의 어드레스 대비 수평 변위, 타깃 방향 + (몸통 길이) | MEDIUM | — |
 | `PELVIS_THRUST` | 골반 중심의 어드레스 대비 수평 변위, 볼 방향 + (얼리 익스텐션 지표) | — | MEDIUM |
 | `HEAD_SWAY` | 코의 어드레스 대비 수평 변위, 타깃 방향 + | MEDIUM | — |
-| (손 궤적) | 손 중점 궤적(body 좌표). 차이는 정렬된 프레임 간 유클리드 거리. 스칼라 지표가 아니라서 `metricId`가 아닌 결과의 `summary.handPath` / `detail.handPath`로 따로 싣는다 | MEDIUM | MEDIUM (스윙 플레인의 대략적 근사) |
+| `HEAD_LIFT` | (0.3 추가) 코의 어드레스 대비 수직 변위, 위쪽 + (몸통 길이) | HIGH | HIGH |
+| `PELVIS_STANCE_POSITION` | (0.3 추가) `(골반중심.x − 트레일발목.x)/(리드발목.x − 트레일발목.x)`, 0 = 트레일 발목, 1 = 리드 발목 | MEDIUM | — |
+| (손 궤적) | 손 중점 궤적(body 좌표). 스칼라 지표가 아니라서 `detail.handPath`로 따로 싣는다. baseline 비교 시 차이는 정렬된 프레임 간 유클리드 거리(`baselineComparison.handPath`) | MEDIUM | MEDIUM (스윙 플레인의 대략적 근사) |
 
-- 측정 불가(—)인 지표는 결과에서 **아예 빠진다**(null로 채우지 않음). `reliability`는 결과에 그대로 실린다.
+- 표의 id는 **시계열 id(`seriesId`)** 다. 판정 지표(`metricId`, 예: `PELVIS_SWAY_TOP`)는 이 시계열의 특정 시점 값·변화량으로 만들며 정의는 `swing-metrics.md`에 있다.
+- 측정 불가(—)인 시계열은 `detail.timeSeries`에서 **아예 빠진다**(null로 채우지 않음). 이 표의 신뢰도는 시계열 곡선의 신뢰도이고, 판정 지표의 신뢰도는 `swing-metrics.md` 3절을 따른다(시점에 따라 다름. 예: `LEAD_ARM_ANGLE` 곡선은 MEDIUM, `LEAD_ARM_TOP` 판정은 LOW).
 - 신뢰도 등급의 의미: HIGH = 2D 투영으로 실제 값을 잘 대변(v0.1에는 없음), MEDIUM = 경향 비교에는 유효하나 절대값은 수~십여 도 오차 가능, LOW = 참고용(프론트에서 흐리게 표시 권장).
 - 해당 프레임에 필요한 관절이 결측이면 그 프레임의 지표 값은 `null`.
 
-## 7. DTW 정렬
+### 6.1 규칙 평가 (0.3 추가, 결정 004 D1)
+
+입력: 시계열(6절), 이벤트(5절), 템포, 경고, `cameraView`, `clubType`, 손잡이. 출력: `result.json`의 `checks[]`, `summary`, `pipeline.rulesVersion`. 규칙 원문은 [`contracts/rules/swing-metrics.md`](../../contracts/rules/swing-metrics.md)이고, 코드에는 같은 내용을 데이터(표)로 둔다(문서 버전 = `rulesVersion`).
+
+1. `cameraView`로 지표 세트를 고른다(`swing-metrics.md` 3절). `WEDGE`는 `IRON` 범위.
+2. 지표별 값 계산: 이벤트 시점 값(±1프레임 평균), 변화량(event − baseEvent), 또는 시간 비(템포). 필요한 관절이 null이면 `UNAVAILABLE`.
+3. 신뢰도 = 지표 기본값 → 경고·가시성으로 낮춤(`swing-metrics.md` 2.3). `LOW`면 `INFO`.
+4. 판정: GOOD / CAUTION / NEEDS_WORK, 근거 강도 C는 최대 CAUTION(`swing-metrics.md` 2.1). `deviation`으로 피드백 문구 선택.
+5. `summary`: 판정별 개수, 상위 개선 포인트(2.4), 종합 점수(2.5, 대상 4개 미만이면 null).
+6. (선택) `detail.checkOverlays`: 판정 지표를 영상 위에 그릴 기준선·측정점(예: 어드레스 골반 위치 수직선과 탑 골반 점).
+
+비용: 지표 10개 남짓의 산술이라 처리 시간 영향 없음(< 10 ms).
+
+## 7. DTW 정렬 (baseline이 있을 때만)
+
+> 0.3부터 DTW는 요청에 `baseline`이 있고 baseline을 정상적으로 읽은 경우에만 실행한다. 아래 "기준"은 baseline(이전 내 스윙)이다.
 
 ### 방식: 이벤트 앵커 piecewise DTW
 - 전체 시퀀스에 DTW를 한 번 돌리면 백스윙 일부를 다운스윙에 매칭하는 식의 비정상 정렬이 생길 수 있다(자세가 비슷한 지점이 있으므로). 그래서 **구간(TAKEAWAY, BACKSWING, DOWNSWING, FOLLOW_THROUGH)마다 따로 DTW**를 돌리고 이어 붙인다. 이벤트 프레임은 서로 정확히 대응한다.
@@ -182,30 +204,32 @@ MediaPipe의 left/right는 **사람 기준(해부학적)** 좌우다.
 ### 구현
 - **numpy로 직접 구현**한다(누적 비용 행렬 + 역추적, 밴드 적용). 구간당 길이가 수십~150프레임이라 O(N·M) 계산이 수 ms 수준이다. `dtaidistance`/`fastdtw` 같은 라이브러리는 이 규모에서 이점이 없고 의존성만 는다. 대신 pytest로 알려진 예제(같은 시퀀스를 늘린 것 → 대각 경로)를 검증한다.
 
-## 8. 차이 계산
+## 8. 차이 계산 (baseline이 있을 때만) → `baselineComparison`
 
 - DTW 경로로 **사용자 프레임마다 대응하는 기준 값**(여러 기준 프레임에 매칭되면 평균)을 만든다. → 시간축 곡선(사용자 시간 기준)과 오버레이에 사용.
 - **키프레임 비교**: ADDRESS / TOP / IMPACT / FINISH 프레임에서 사용자 값, 기준 값, 차이(사용자 − 기준). 이벤트 프레임은 앵커이므로 DTW와 무관하게 정확히 대응한다. 노이즈를 줄이려고 이벤트 ±1프레임 평균을 쓴다.
 - **구간 비교**: 구간별 정렬 쌍에 대해 평균 차이(부호 있음), 평균 절대 차이, 최대 절대 차이와 그 사용자 프레임.
-- **템포**: 백스윙 시간(ADDRESS→TOP), 다운스윙 시간(TOP→IMPACT), 비율(백스윙/다운스윙). 프로는 보통 3:1 안팎. 이벤트 오차(±2프레임)를 고려하면 비율 오차가 ±0.3 정도 날 수 있다.
-- **하이라이트**: 신뢰도 LOW 지표를 제외하고, 키프레임 차이를 지표별 기준값(각도 15°, 변위 0.15 몸통 길이 — 2단계에서 조정)으로 나눈 값이 큰 순서로 최대 3개. severity는 기준값의 1배↑ `MINOR`, 2배↑ `MAJOR`.
-- **유사도 점수(overallScore, 0~100)**: 정렬된 특징 벡터 평균 거리 d에 대해 `100·exp(−d/d₀)`. d₀는 2단계에서 프로 영상끼리·본인 영상끼리 비교해 보정한다. **절대적인 실력 지표가 아니라 같은 기준 대비 상대 비교용**임을 결과 화면에 명시해야 한다.
+- **템포**: (baseline과 무관하게 항상 계산해 `swing.tempo`와 `TEMPO_RATIO` 판정에 쓴다) 백스윙 시간(ADDRESS→TOP), 다운스윙 시간(TOP→IMPACT), 비율(백스윙/다운스윙). 투어 평균은 흔히 말하는 3:1보다 큰 3.7~3.9:1(`swing-metrics.md` 4.1). 이벤트 오차(±2프레임)를 고려하면 비율 오차가 ±0.3 정도 날 수 있다. baseline이 있으면 `baselineComparison.baselineTempo`도 싣는다.
+- **규칙 지표 비교**: baseline 시퀀스에도 6.1 규칙 평가를 똑같이 돌려 `baselineComparison.checks[]`(현재 값·이전 값·차이·두 판정)를 만든다. "이전보다 개선/악화"를 보여 주는 핵심 데이터다.
+- **하이라이트**: 0.3에서 제거(진단의 `summary.topImprovements`가 대신한다).
+- **유사도 점수(`baselineComparison.similarityScore`, 0~100)**: 정렬된 특징 벡터 평균 거리 d에 대해 `100·exp(−d/d₀)`. 0.2의 `overallScore`를 이름만 바꿨다. **이전 스윙과 얼마나 비슷한지**일 뿐 좋고 나쁨이 아니다. 진단의 `summary.overallScore`(규칙 통과율)와 다르다.
+- 결과 필드 이름은 0.2 구조를 재사용하되 `user`→`current`, `reference`→`baseline`으로 바꿨다(`analysis-result.schema.json` `$defs/baselineComparison`).
 
 ## 9. 결과 생성과 저장 (결정 003 D1·D2)
 
-- 형식: 성공은 `contracts/messages/analysis-result.schema.json`(요약 `result.json` 수 KB + 상세 `detail.json` 수십~수백 KB), 실패는 `contracts/messages/analysis-error.schema.json`(`error.json`, 1KB 미만).
+- 형식: 성공은 `contracts/messages/analysis-result.schema.json`(요약 `result.json` 약 5~10KB + 상세 `detail.json` 수십~수백 KB) + `pose.json`(`contracts/pose/pose-sequence.md`), 실패는 `contracts/messages/analysis-error.schema.json`(`error.json`, 1KB 미만).
 - 위치: 모든 키는 메시지의 `output.prefix`(= `results/{analysisId}/`) 아래다(1.1). 버킷은 `output.bucket`. 모든 PUT에 `ContentType: application/json`.
 - **저장 순서**
-  - 성공: `detail.json` → `result.json`(**항상 마지막**). `result.json` 생성이 S3 이벤트(`ObjectCreated`, suffix `result.json`) → 결과 큐 → 백엔드 COMPLETED 반영의 신호다. 백엔드가 이벤트를 받았을 때 `detail.json`은 이미 있다.
-  - 처리된 실패: `error.json` **하나만** 쓴다. `result.json`·`detail.json`은 쓰지 않는다. `error.json` 생성이 FAILED 반영의 신호다.
-  - 선택 `pose.json`(사용자 시퀀스, 디버깅·재분석용)은 성공 시 `detail.json`보다 먼저 쓴다. 크기 약 50~250KB.
+  - 성공: `pose.json` → `detail.json` → `result.json`(**항상 마지막**). `result.json` 생성이 S3 이벤트(`ObjectCreated`, suffix `result.json`) → 결과 큐 → 백엔드 COMPLETED 반영의 신호다. 백엔드가 이벤트를 받았을 때 `detail.json`은 이미 있다.
+  - 처리된 실패: `error.json` **하나만** 쓴다. `result.json`·`detail.json`·`pose.json`은 쓰지 않는다. `error.json` 생성이 FAILED 반영의 신호다.
+  - `pose.json`(사용자 시퀀스)은 0.3부터 **성공 시 항상** 쓴다. 이후 분석의 baseline이 되기 때문이다(결정 004 D4). 크기 약 50~250KB. `result.json`의 `poseRef`에 위치를 싣는다.
 - **처리 상태 알림은 쓰지 않는다**(결정 003 D5). `PROCESSING`은 "백엔드가 분석 요청을 발행함"이라는 뜻이고 Lambda는 시작을 알리지 않는다. 결과 파일은 종료 상태(성공 또는 실패)만 나타낸다.
 - **실패의 두 종류**
-  - 처리된 실패(영상·포즈·기준 문제 등 재시도해도 같은 결과): `error.json`을 쓰고 정상 종료 → 메시지 삭제.
+  - 처리된 실패(영상·포즈 문제 등 재시도해도 같은 결과): `error.json`을 쓰고 정상 종료 → 메시지 삭제.
   - 일시 오류(S3 5xx, 스로틀 등): 예외를 던져 SQS 재시도(최대 `maxReceiveCount`=3)에 맡긴다. 단, **마지막 시도**(`ApproximateReceiveCount ≥ MAX_RECEIVE_COUNT`)이면 `error.json`(`INTERNAL_ERROR`, `retryable: true`)을 쓴 뒤 **예외를 다시 던진다**. 사용자는 스위퍼를 기다리지 않고 바로 실패를 보고, 메시지는 여전히 DLQ로 가 알람이 울린다. `MAX_RECEIVE_COUNT`가 설정되지 않았으면 이 동작을 하지 않는다(스위퍼에 맡김).
   - 남은 실행 시간(`context.get_remaining_time_in_millis()`)이 10초 미만이 되면 처리를 멈추고 `PROCESSING_TIMEOUT`(`retryable: true`) `error.json`을 쓴다.
   - 처리하지 못한 실패(메모리 초과, 하드 타임아웃, 크래시): 파일이 안 써진 채 재시도 후 DLQ로 간다. 백엔드 타임아웃 스위퍼가 FAILED로 바꾼다.
-- **멱등**: 같은 `analysisId`로 다시 실행되면(SQS 중복 전달) 같은 키를 덮어쓴다. Lambda는 `results/*`를 읽거나 지울 권한이 없으므로 이전 시도의 파일을 확인·삭제하지 않는다. 드물게(일시 오류 마지막 시도와 중복 전달이 겹칠 때) `error.json`과 `result.json`이 둘 다 생길 수 있다 → 백엔드 처리 규칙 요청(`docs/agents/requests/ai-requests.md`).
+- **멱등**: 같은 `analysisId`로 다시 실행되면(SQS 중복 전달) 같은 키를 덮어쓴다. Lambda는 `results/*`를 지울 권한이 없고 읽기는 baseline용 `results/*/pose.json`만 가지므로 이전 시도의 결과 파일을 확인·삭제하지 않는다. 드물게(일시 오류 마지막 시도와 중복 전달이 겹칠 때) `error.json`과 `result.json`이 둘 다 생길 수 있다 → 백엔드 처리 규칙 요청(`docs/agents/requests/ai-requests.md`).
 - 로그: 단계별 1줄 JSON(`analysisId`, `stage`, `elapsedMs`, 실패 시 `errorCode`). 프레임별 로그·좌표 배열은 남기지 않는다.
 
 ## 10. 예상 처리 시간과 Lambda 설정 추정
@@ -218,17 +242,17 @@ Lambda는 메모리에 비례해 CPU를 받는다(1,769MB ≈ 1 vCPU). MediaPipe
 
 | 단계 | 추정 시간 | 근거 |
 |---|---|---|
-| S3 다운로드(10~30MB) + pose.json 로드 | 0.3~1초 | 같은 리전 S3 |
+| S3 다운로드(10~30MB) + (선택) baseline pose.json 로드 | 0.3~1초 | 같은 리전 S3 |
 | 디코딩 + 축소 | 1~2초 | 1080p H.264 프레임당 5~10ms, HEVC는 1.5~2배 |
 | Pose Landmarker full × 150 | 5~12초 | CPU 프레임당 30~80ms 추정(256×256 입력, VIDEO 모드라 검출기는 대부분 생략) |
-| 보간·스무딩·분할·특징·DTW | < 0.5초 | numpy, 프레임 수백 개 규모 |
-| JSON 직렬화 + S3 업로드 | < 0.5초 | 수백 KB |
+| 보간·스무딩·분할·특징·규칙 평가·(선택) DTW | < 0.5초 | numpy, 프레임 수백 개 규모 |
+| JSON 직렬화 + S3 업로드(pose·detail·result 3개) | < 0.5초 | 수백 KB |
 | **웜 실행 합계** | **약 7~15초** | |
 | 콜드 스타트 추가분 | +3~8초 | 이미지 약 1GB(압축 후 300~400MB), 라이브러리 import + 모델 로드 |
 
 - 15초(최대 허용) 영상: 30fps로 샘플링하므로 원본이 60fps여도 **최대 약 450프레임**을 추론한다(디코딩은 원본 프레임 전부). 웜 기준 약 20~40초, 3008MB(≈1.7 vCPU)에서는 그보다 짧을 것으로 본다.
 - 메모리 사용량 추정: 프레임을 한 장씩 처리하고 좌표만 보관하면 피크 400~700MB. 메모리 설정은 메모리보다 **CPU 확보 목적**이다.
-- `/tmp` 사용량: 영상 1개(≤200MiB) + 기준 pose.json 캐시(수백 KB). 영상은 처리 후 지운다(웜 컨테이너 누적 방지).
+- `/tmp` 사용량: 영상 1개(≤200MiB). baseline `pose.json`은 메모리로만 읽는다. 영상은 처리 후 지운다(웜 컨테이너 누적 방지).
 
 ### Lambda 설정 (결정 003 D5)
 
@@ -255,9 +279,12 @@ Lambda는 메모리에 비례해 CPU를 받는다(1,769MB ≈ 1 vCPU). MediaPipe
 ## 12. 열린 문제 (2단계에서 검증)
 
 1. 탑·임팩트 근처 손목 랜드마크 품질 — 나쁘면 heavy 모델 또는 이벤트 휴리스틱 보강.
-2. FACE_ON 회전 추정치(`*_TURN_EST`)가 쓸 만한지 — 아니면 v0.2에서 제거.
-3. `overallScore` 보정 상수 d₀와 하이라이트 기준값.
-4. 같은 사람이 같은 스윙을 두 번 찍었을 때 지표 차이(측정 노이즈 바닥)를 재서, 그보다 작은 차이는 "차이 없음"으로 표시하는 기준 마련.
+2. FACE_ON 회전 추정치(`*_TURN_EST`)가 쓸 만한지 — 아니면 시계열에서도 제거.
+3. `similarityScore` 보정 상수 d₀(본인 영상끼리 비교로 보정).
+4. 같은 사람이 같은 스윙을 두 번 찍었을 때 지표 차이(측정 노이즈 바닥)를 재서, 규칙의 CAUTION 띠와 baseline 비교의 "차이 없음" 기준을 정한다.
+5. FINISH 이벤트가 이르게 잡히는 문제(실측: 임팩트 0.2초 뒤 → 골반 위치 0.87, 0.5초 뒤에는 1.00). `FINISH_BALANCE` 판정 품질에 직접 영향 — "손 속도 10% 미만 0.2초 유지" 조건 보강 검토.
+6. 카메라 기울기 보정(어드레스 양 발목 선 기준) — 기울기 지표(`SHOULDER_TILT_ADDRESS`, `SPINE_TILT_IMPACT`, `SPINE_FORWARD_BEND_ADDRESS`)에 1:1로 더해지는 오차.
+7. 규칙 범위의 근거 B·C 지표를 실제 사용자 데이터로 보정(`swing-metrics.md` 8절).
 
 ## 변경 이력
 
@@ -265,3 +292,4 @@ Lambda는 메모리에 비례해 CPU를 받는다(1,769MB ≈ 1 vCPU). MediaPipe
 |---|---|---|
 | 0.1 | 2026-12-01 | 초안 |
 | 0.2 | 2026-12-21 | 결정 003 반영: 입력 `output{bucket,prefix}` 기준 키 생성(1.1), 실패는 `error.json` 분리·저장 순서 명시(9절), 영상 상한 15초·200MiB(2절), 처리 상태 알림 미사용, Lambda 시작 설정 3008MB/300초//tmp 1024MB와 실측 후 조정(10절), ECR 1~2개 보관 전제·기준 영상 키 `source.{ext}`(11절·1절) |
+| 0.3 | 2026-12-24 | 결정 004 반영: 프로 기준 시퀀스 필수 조건 제거, 입력 `reference` → 선택 `baseline{analysisId,bucket,key}`(이전 분석의 `pose.json`), 규칙 평가 단계(6.1, `contracts/rules/swing-metrics.md`) 추가, DTW·차이 계산은 baseline이 있을 때만(7·8절), baseline 문제는 실패가 아닌 경고 `BASELINE_*`(1.1), `pose.json` 성공 시 필수·저장 순서 pose → detail → result(9절), 시계열 `HEAD_LIFT`·`PELVIS_STANCE_POSITION` 추가, 하이라이트 제거·유사도 점수 이름 변경, 열린 문제 5~7 추가 |
