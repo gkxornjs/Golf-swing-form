@@ -1,17 +1,18 @@
 openapi: 3.0.3
 info:
   title: Golf Swing Form API
-  version: 0.2.1
+  version: 0.3.0
   x-contract-status: draft
   x-contract-owner: backend
-  x-contract-version: 0.2.1
+  x-contract-version: 0.3.0
   description: |
     status: draft
     owner: backend
-    version: 0.2.1
+    version: 0.3.0
 
     골프 스윙 분석 플랫폼의 REST API 명세. 프론트(React)만 호출한다.
-    기준 결정: `docs/decisions/003-phase1-pm-decisions.md`. S3 수치(만료·크기·키)는 클라우드 소유 `contracts/storage/s3-keys.md`를 따른다.
+    기준 결정: `docs/decisions/003-phase1-pm-decisions.md`, **`docs/decisions/004-rule-based-diagnosis.md`**(규칙 기반 스윙 진단, 프로 비교 보류).
+    S3 수치(만료·크기·키)는 클라우드 소유 `contracts/storage/s3-keys.md`를 따른다.
 
     ## 공통 규칙
     - Base path: `/api/v1`. 운영에서는 CloudFront가 같은 출처의 `/api/*`만 EC2로 전달한다(`contracts/infra/architecture.md`).
@@ -35,14 +36,19 @@ info:
     - 사용자는 서버에 1명만 존재(시드 데이터)하며, "내 분석"은 이 사용자의 데이터다. API에 `userId`를 노출하지 않는다.
     - 운영 프로필은 같은 출처라 CORS를 끈다. 로컬 프로필만 `APP_CORS_ALLOWED_ORIGINS`를 적용한다.
 
-    ## 분석 흐름
-    1. `GET /pro-golfers` → 프로 선택, `GET /pro-golfers/{proGolferId}` → 기준 스윙(`referenceSwingId`) 선택
-    2. (프론트) 브라우저에서 영상 길이를 미리 확인해 15초를 넘으면 안내한다. 서버는 길이를 검사하지 않는다.
-    3. `POST /videos/upload-url` → `videoId`, presigned PUT URL 발급 (크기·형식 검사, `Content-Length` 서명)
-    4. 브라우저가 S3에 직접 PUT (응답의 `uploadHeaders`를 그대로 붙인다)
-    5. `POST /videos/{videoId}/analyses` → 업로드 확인(`HeadObject`) + 분석 요청 생성 + SQS 발행 → `analysisId` (보통 `PROCESSING`)
-    6. `GET /analyses/{analysisId}` 폴링(권장 3초) → `COMPLETED` / `FAILED`면 중단
-    7. `GET /analyses/{analysisId}/result` → 요약(`summary`) + 상세 결과(`detail.json`) presigned URL + 영상 URL
+    ## 분석 흐름 (결정 004)
+    1. (프론트) 브라우저에서 영상 길이를 미리 확인해 15초를 넘으면 안내한다. 서버는 길이를 검사하지 않는다.
+    2. `POST /videos/upload-url` → `videoId`, presigned PUT URL 발급 (크기·형식 검사, `Content-Length` 서명)
+    3. 브라우저가 S3에 직접 PUT (응답의 `uploadHeaders`를 그대로 붙인다)
+    4. `POST /videos/{videoId}/analyses` — 본문 `cameraView`, `clubType`, `handedness`(선택), `baselineAnalysisId`(선택, 이전 내 분석과 비교)
+       → 업로드 확인(`HeadObject`) + 분석 요청 생성 + SQS 발행 → `analysisId` (보통 `PROCESSING`)
+    5. `GET /analyses/{analysisId}` 폴링(권장 3초) → `COMPLETED` / `FAILED`면 중단
+    6. `GET /analyses/{analysisId}/result` → `result.json` 원문(`summary`·`checks` 등, AI 소유 구조) + 스켈레톤 오버레이용 `detail.json` presigned URL + 내 영상 URL
+    7. (선택) `GET /metrics` — 지표 설명·기준 범위·출처(카탈로그). `GET /metrics/{metricId}/history` — 같은 지표의 시간에 따른 변화
+
+    **결과 구조 의존 최소화**: 백엔드는 `result.json`의 진단 내용(`summary`, `checks[]`, `warnings`, `baselineComparison` 등)을 해석·변환하지 않고 그대로 전달한다.
+    구조와 필드 의미는 AI 소유 `contracts/messages/analysis-result.schema.json`(0.3.x)과 `contracts/rules/swing-metrics.md`가 기준이다.
+    백엔드가 읽는 필드는 `schemaVersion`, `analysisId`, `status`, `detailRef.key`, 그리고 추이 조회용 `checks[].metricId`뿐이다.
 
     ## 업로드 제약 (결정 003 D3)
     | 항목 | 값 | 검사 위치 |
@@ -72,6 +78,7 @@ info:
     | 0.1.0 | 2026-12-01 | 초안 |
     | 0.2.0 | 2026-12-21 | 결정 003 반영. 업로드 상한 200MiB·형식, 요청 필드 `fileSizeBytes` → `contentLength`(Content-Length 서명), 선택 `handedness` 추가, 길이 15초는 Lambda 검증(`VIDEO_TOO_LONG`) 명시. 모든 API에 `X-Origin-Verify`·`X-API-Key` 검사, `403 ORIGIN_NOT_VERIFIED` 추가. 상태 의미 재정의(`PROCESSING` = SQS 발행), `startedAt` → `publishedAt`, 타임아웃 120분. `failure.retryable` 추가. 결과 조회: `detail`이 `detail.json`을 가리키도록 변경, `warnings`·`videoAvailable` 추가, `userVideo` nullable, presigned GET 만료 3600초(s3-keys.md). 기준 스윙: `durationMs` → `durationSec`, `handedness` 추가, 영상 키 `source.{ext}`. cameraView만 일치 검사(clubType 불일치는 허용, AI 경고) |
     | 0.2.1 | 2026-12-21 | **0.2.1 정합성 조정**(오케스트레이터). `failure`를 AI `analysis-error.schema.json` 필드 이름으로 맞춤(`code` → `errorCode`, `message`, `retryable`), 실패 코드 enum `AnalysisFailureCode` 추가(AI 14개 + 백엔드 전용 3개 구분). 결과 우선순위 규칙(`result.json` 항상 우선, `FAILED → COMPLETED` 가능) 명시, `ANALYSIS_TIMEOUT` 단독 예외 삭제. 환경변수 이름을 architecture.md 7.1로(`APP_ORIGIN_VERIFY_SECRET`, `APP_ANALYSIS_TIMEOUT`=`PT120M`, `APP_S3_PRESIGN_*_TTL`). presigned GET 만료를 s3-keys.md 4절대로 분리(영상 3600초, `detail.json` 600초) |
+    | 0.3.0 | 2026-12-24 | **결정 004 반영(호환 안 됨).** 프로 골퍼·기준 스윙 제거: `GET /pro-golfers`, `GET /pro-golfers/{proGolferId}`, 스키마 `ProGolfer*`·`ReferenceSwing*`, 응답의 `proGolfer`·`proGolferId`·`referenceSwingId`·`referenceVideo`, 에러 `PRO_GOLFER_NOT_FOUND`·`REFERENCE_SWING_NOT_FOUND`·`VIDEO_REFERENCE_MISMATCH` 삭제. `cameraView`·`clubType`·`handedness`를 업로드 URL 요청에서 **분석 요청 본문으로 이동**(같은 영상을 다른 각도·클럽 설정으로 다시 진단 가능), 선택 `baselineAnalysisId`(이전 내 분석 비교) 추가 + 검증 에러 `BASELINE_NOT_FOUND`·`BASELINE_NOT_COMPLETED`·`BASELINE_VIEW_MISMATCH`·`BASELINE_POSE_UNAVAILABLE`. 결과 조회: `summary`·`warnings`·`overallScore` 개별 필드 → `result`(result.json 원문 그대로, AI 소유 0.3.x 구조), `detail`·`videoAvailable`·`userVideo` 유지. 목록: `overallScore` → `summary`(result.json `summary` 그대로), `failure` 추가, `cameraView`·`clubType` 필터 추가. 신규 `GET /metrics`(지표 카탈로그), `GET /metrics/{metricId}/history`(지표 추이), 에러 `METRIC_NOT_FOUND`. `AnalysisFailureCode`를 enum에서 문자열(AI 코드는 AI 스키마 참조)로 완화 |
 
 servers:
   - url: http://localhost:8080/api/v1
@@ -86,96 +93,14 @@ security:
   - ApiKeyAuth: []
 
 tags:
-  - name: pro-golfers
-    description: 프로 골퍼와 기준 스윙
   - name: videos
     description: 스윙 영상 업로드와 분석 요청
   - name: analyses
     description: 분석 상태·결과 조회
+  - name: metrics
+    description: 진단 지표 카탈로그와 지표별 추이
 
 paths:
-  /pro-golfers:
-    get:
-      tags: [pro-golfers]
-      operationId: listProGolfers
-      summary: 프로 골퍼 목록
-      description: 전체 프로 목록(수십 명 이하 가정, 페이지네이션 없음). `displayOrder` 오름차순. 각 프로의 활성 기준 스윙 요약을 포함한다.
-      responses:
-        '200':
-          description: OK
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [items]
-                properties:
-                  items:
-                    type: array
-                    items:
-                      $ref: '#/components/schemas/ProGolferSummary'
-              example:
-                items:
-                  - proGolferId: 6f1c2a9e-3b4d-4e8f-9a1b-2c3d4e5f6a7b
-                    name: Rory McIlroy
-                    nameKo: 로리 매킬로이
-                    country: NIR
-                    handedness: RIGHT
-                    profileImageUrl: null
-                    availableSwings:
-                      - referenceSwingId: 0b7e8f9a-1c2d-4e3f-8a9b-0c1d2e3f4a5b
-                        cameraView: FACE_ON
-                        clubType: DRIVER
-                      - referenceSwingId: 1c8f9a0b-2d3e-4f5a-9b0c-1d2e3f4a5b6c
-                        cameraView: DOWN_THE_LINE
-                        clubType: DRIVER
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '403':
-          $ref: '#/components/responses/OriginNotVerified'
-
-  /pro-golfers/{proGolferId}:
-    get:
-      tags: [pro-golfers]
-      operationId: getProGolfer
-      summary: 프로 골퍼 상세 (기준 스윙 목록 포함)
-      description: |
-        활성 기준 스윙 목록과 각 스윙의 기준 원본 영상 presigned GET URL을 준다.
-        - 기준 영상 키: `references/{proGolferId}/{referenceSwingId}/source.{mp4|mov}` (선택 파일 — 없으면 `videoUrl`이 null)
-        - URL 만료: `APP_S3_PRESIGN_VIDEO_GET_TTL`(`PT1H` = 3600초, s3-keys.md 4절)
-      parameters:
-        - $ref: '#/components/parameters/ProGolferId'
-      responses:
-        '200':
-          description: OK
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ProGolferDetail'
-              example:
-                proGolferId: 6f1c2a9e-3b4d-4e8f-9a1b-2c3d4e5f6a7b
-                name: Rory McIlroy
-                nameKo: 로리 매킬로이
-                country: NIR
-                handedness: RIGHT
-                description: 간결한 템포와 큰 어깨 회전이 특징인 장타자.
-                profileImageUrl: null
-                referenceSwings:
-                  - referenceSwingId: 0b7e8f9a-1c2d-4e3f-8a9b-0c1d2e3f4a5b
-                    cameraView: FACE_ON
-                    clubType: DRIVER
-                    handedness: RIGHT
-                    fps: 30
-                    frameCount: 75
-                    durationSec: 2.5
-                    videoUrl: https://golf-media-123456789012.s3.ap-northeast-2.amazonaws.com/references/6f1c2a9e-3b4d-4e8f-9a1b-2c3d4e5f6a7b/0b7e8f9a-1c2d-4e3f-8a9b-0c1d2e3f4a5b/source.mp4?X-Amz-Signature=...
-                    videoUrlExpiresAt: '2026-12-01T10:30:00Z'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '403':
-          $ref: '#/components/responses/OriginNotVerified'
-        '404':
-          $ref: '#/components/responses/NotFound'
-
   /videos/upload-url:
     post:
       tags: [videos]
@@ -188,6 +113,7 @@ paths:
         - **`Content-Type`과 `Content-Length`(= 요청의 `contentLength`)를 서명에 포함**한다. 다른 크기·형식으로 PUT하면 S3가 `403 SignatureDoesNotMatch`로 거부한다.
         - URL 만료: `APP_S3_PRESIGN_PUT_TTL`(`PT15M` = 900초, s3-keys.md 4절). 만료되면 이 API를 다시 호출해 새 `videoId`를 받는다. 만료는 요청 시작 시점에 검사되므로 진행 중인 업로드는 끊기지 않는다.
         - **영상 길이(최대 15초)는 여기서 검사하지 않는다.** Lambda가 분석 시 검사해 초과면 분석이 `FAILED`(`VIDEO_TOO_LONG`)가 된다. 프론트가 업로드 전에 브라우저에서 길이를 확인해 안내한다.
+        - 0.3.0: 촬영 각도·클럽·타석 방향은 여기서 받지 않고 **분석 요청(`POST /videos/{videoId}/analyses`)에서** 받는다. 본문에 남아 있어도 무시한다(알 수 없는 필드 무시).
       requestBody:
         required: true
         content:
@@ -198,9 +124,6 @@ paths:
               fileName: my-driver-faceon.mp4
               contentType: video/mp4
               contentLength: 18350080
-              cameraView: FACE_ON
-              clubType: DRIVER
-              handedness: RIGHT
       responses:
         '201':
           description: 발급됨
@@ -215,7 +138,7 @@ paths:
                 uploadHeaders:
                   Content-Type: video/mp4
                 contentLength: 18350080
-                expiresAt: '2026-12-01T09:45:00Z'
+                expiresAt: '2026-12-24T09:45:00Z'
         '400':
           $ref: '#/components/responses/ValidationFailed'
         '401':
@@ -227,18 +150,32 @@ paths:
     post:
       tags: [videos]
       operationId: requestAnalysis
-      summary: 업로드 완료 알림 + 분석 요청 생성
+      summary: 업로드 완료 알림 + 분석(진단) 요청 생성
       description: |
-        S3 업로드가 끝난 뒤 호출한다. 서버는 다음을 순서대로 수행한다.
-        1. S3 `HeadObject`로 객체 존재와 `ContentLength`가 발급 시 `contentLength`와 같은지 확인 → 아니면 `409 UPLOAD_NOT_FOUND`
-        2. 영상을 `UPLOADED`로 표시(최초 1회)
-        3. 기준 스윙(활성)의 `cameraView`가 영상과 같은지 검사 → 다르면 `422 VIDEO_REFERENCE_MISMATCH`.
-           `clubType`은 달라도 진행한다(AI가 결과에 `CLUB_TYPE_MISMATCH` 경고를 붙인다). 프론트는 같은 클럽의 기준 스윙을 우선 보여 주길 권장한다.
-        4. `AnalysisJob`을 `PENDING`으로 생성·커밋
-        5. SQS에 분석 요청 메시지 발행(`contracts/messages/analysis-request.schema.json`) → 성공하면 `PROCESSING`(`publishedAt` 기록) 후 응답
+        S3 업로드가 끝난 뒤 호출한다. 같은 영상에 여러 번 호출할 수 있다(예: 촬영 각도를 잘못 골라 다시 진단, 다른 baseline과 비교).
+        서버는 다음을 순서대로 수행한다.
+        1. `videoId`가 없으면 `404 VIDEO_NOT_FOUND`. 본문 형식 오류는 `400 VALIDATION_FAILED`.
+        2. `handedness`가 없으면 사용자 기본값(`app_user.handedness`)으로 채운다.
+        3. `baselineAnalysisId`가 있으면 아래 **baseline 검증**을 한다.
+        4. S3 `HeadObject`로 영상 객체 존재와 `ContentLength`가 발급 시 `contentLength`와 같은지 확인 → 아니면 `409 UPLOAD_NOT_FOUND`
+           (업로드 30일 후 원본이 삭제된 영상도 여기서 409가 된다)
+        5. 영상을 `UPLOADED`로 표시(최초 1회)
+        6. `AnalysisJob`을 `PENDING`으로 생성·커밋(`cameraView`, `clubType`, `handedness`, `baselineAnalysisId` 저장)
+        7. SQS에 분석 요청 메시지 발행(`contracts/messages/analysis-request.schema.json` 0.3.0) → 성공하면 `PROCESSING`(`publishedAt` 기록) 후 응답
 
-        **중복 방지**: 같은 `(videoId, referenceSwingId)`로 `PENDING`/`PROCESSING`인 분석이 이미 있으면 새로 만들지 않고 그 분석을 `200`으로 반환한다.
-        (새로 만든 경우 `202`). 같은 영상을 다른 기준 스윙으로 다시 분석하려면 다른 `referenceSwingId`로 호출한다. 실패한 분석을 다시 하려면 같은 요청을 다시 보내면 새 분석이 만들어진다.
+        **baseline 검증** (결정 004 D4 — "이전 내 스윙과 비교", 선택 기능). 모두 `422`이며 위에서부터 첫 위반 하나만 반환한다.
+        | 조건 | 위반 시 `code` |
+        |---|---|
+        | 분석이 존재하고 같은 사용자의 것 | `BASELINE_NOT_FOUND` |
+        | 상태가 `COMPLETED` | `BASELINE_NOT_COMPLETED` |
+        | baseline의 `cameraView`가 요청 `cameraView`와 같음 | `BASELINE_VIEW_MISMATCH` |
+        | 포즈 시퀀스 `results/{baselineAnalysisId}/pose.json`이 S3에 있음(`HeadObject`) | `BASELINE_POSE_UNAVAILABLE` |
+        - `clubType`·`handedness`가 baseline과 달라도 진행한다(비교 신뢰도 경고는 AI가 결과에 붙인다). 프론트는 같은 클럽의 분석을 우선 보여 주길 권장한다.
+        - baseline 후보 목록은 `GET /analyses?status=COMPLETED&cameraView={같은 각도}`로 얻는다.
+        - baseline이 같은 영상의 다른 분석이어도 허용한다(새 분석은 아직 ID가 없으므로 자기 자신을 가리킬 수 없다).
+
+        **중복 방지**: 같은 영상·같은 설정(`cameraView`, `clubType`, `handedness`(채운 값), `baselineAnalysisId`(없음 포함))으로 `PENDING`/`PROCESSING`인 분석이 이미 있으면
+        새로 만들지 않고 그 분석을 `200`으로 반환한다(새로 만든 경우 `202`). 설정이 하나라도 다르면 새 분석을 만든다. 실패한 분석을 다시 하려면 같은 요청을 다시 보내면 새 분석이 만들어진다.
 
         SQS 발행이 실패하면 해당 분석을 `FAILED`(`QUEUE_PUBLISH_FAILED`)로 바꾸고 `503`을 반환한다. 클라이언트는 같은 요청을 재시도하면 된다.
       parameters:
@@ -249,8 +186,19 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/RequestAnalysisRequest'
-            example:
-              referenceSwingId: 0b7e8f9a-1c2d-4e3f-8a9b-0c1d2e3f4a5b
+            examples:
+              diagnosisOnly:
+                summary: 진단만
+                value:
+                  cameraView: FACE_ON
+                  clubType: DRIVER
+                  handedness: RIGHT
+              withBaseline:
+                summary: 진단 + 이전 내 분석과 비교
+                value:
+                  cameraView: FACE_ON
+                  clubType: DRIVER
+                  baselineAnalysisId: 7e1f2a3b-5c6d-4e7f-8a9b-0c1d2e3f4a5b
       responses:
         '202':
           description: 분석 요청 생성·발행됨
@@ -259,23 +207,25 @@ paths:
               description: 상태 조회 URL
               schema:
                 type: string
-                example: /api/v1/analyses/7e1f2a3b-5c6d-4e7f-8a9b-0c1d2e3f4a5b
+                example: /api/v1/analyses/8f2a3b4c-6d7e-4f8a-9b0c-1d2e3f4a5b6c
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/AnalysisStatus'
               example:
-                analysisId: 7e1f2a3b-5c6d-4e7f-8a9b-0c1d2e3f4a5b
-                videoId: 3d9a0b1c-4e5f-4a6b-8c7d-9e0f1a2b3c4d
-                referenceSwingId: 0b7e8f9a-1c2d-4e3f-8a9b-0c1d2e3f4a5b
-                proGolferId: 6f1c2a9e-3b4d-4e8f-9a1b-2c3d4e5f6a7b
+                analysisId: 8f2a3b4c-6d7e-4f8a-9b0c-1d2e3f4a5b6c
+                videoId: 4e0b1c2d-5f6a-4b7c-9d8e-0f1a2b3c4d5e
+                cameraView: FACE_ON
+                clubType: DRIVER
+                handedness: RIGHT
+                baselineAnalysisId: 7e1f2a3b-5c6d-4e7f-8a9b-0c1d2e3f4a5b
                 status: PROCESSING
                 failure: null
-                requestedAt: '2026-12-01T09:31:00Z'
-                publishedAt: '2026-12-01T09:31:00Z'
+                requestedAt: '2026-12-31T09:31:00Z'
+                publishedAt: '2026-12-31T09:31:00Z'
                 completedAt: null
         '200':
-          description: 이미 진행 중인 동일 분석이 있어 그것을 반환
+          description: 같은 설정으로 진행 중인 분석이 있어 그것을 반환
           content:
             application/json:
               schema:
@@ -301,21 +251,40 @@ paths:
                 detail: 업로드된 영상을 찾을 수 없습니다. 업로드가 끝났는지 확인하세요.
                 instance: /api/v1/videos/3d9a0b1c-4e5f-4a6b-8c7d-9e0f1a2b3c4d/analyses
                 code: UPLOAD_NOT_FOUND
-                timestamp: '2026-12-01T09:31:00Z'
+                timestamp: '2026-12-24T09:31:00Z'
         '422':
-          description: 영상과 기준 스윙의 촬영 각도가 다름 (`VIDEO_REFERENCE_MISMATCH`)
+          description: |
+            baseline 검증 실패 (`BASELINE_NOT_FOUND`, `BASELINE_NOT_COMPLETED`, `BASELINE_VIEW_MISMATCH`, `BASELINE_POSE_UNAVAILABLE`).
+            `errors[0].field`는 `baselineAnalysisId`.
           content:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
-              example:
-                type: about:blank
-                title: Unprocessable Entity
-                status: 422
-                detail: 영상(FACE_ON)과 기준 스윙(DOWN_THE_LINE)의 촬영 각도가 다릅니다.
-                instance: /api/v1/videos/3d9a0b1c-4e5f-4a6b-8c7d-9e0f1a2b3c4d/analyses
-                code: VIDEO_REFERENCE_MISMATCH
-                timestamp: '2026-12-01T09:31:00Z'
+              examples:
+                viewMismatch:
+                  value:
+                    type: about:blank
+                    title: Unprocessable Entity
+                    status: 422
+                    detail: 비교할 이전 분석(DOWN_THE_LINE)과 이번 촬영 각도(FACE_ON)가 다릅니다. 같은 각도의 분석을 골라 주세요.
+                    instance: /api/v1/videos/4e0b1c2d-5f6a-4b7c-9d8e-0f1a2b3c4d5e/analyses
+                    code: BASELINE_VIEW_MISMATCH
+                    timestamp: '2026-12-31T09:31:00Z'
+                    errors:
+                      - field: baselineAnalysisId
+                        reason: cameraView가 FACE_ON인 분석이어야 합니다.
+                notCompleted:
+                  value:
+                    type: about:blank
+                    title: Unprocessable Entity
+                    status: 422
+                    detail: 비교할 이전 분석이 완료되지 않았습니다. (현재 상태 FAILED)
+                    instance: /api/v1/videos/4e0b1c2d-5f6a-4b7c-9d8e-0f1a2b3c4d5e/analyses
+                    code: BASELINE_NOT_COMPLETED
+                    timestamp: '2026-12-31T09:31:00Z'
+                    errors:
+                      - field: baselineAnalysisId
+                        reason: COMPLETED 상태의 분석이어야 합니다.
         '503':
           description: SQS 발행 실패 (`QUEUE_PUBLISH_FAILED`). 재시도 가능.
           content:
@@ -328,7 +297,9 @@ paths:
       tags: [analyses]
       operationId: listMyAnalyses
       summary: 내 분석 목록
-      description: 최신순(`requestedAt` 내림차순). 결과 상세는 포함하지 않고 요약 점수만 포함한다.
+      description: |
+        최신순(`requestedAt` 내림차순). 진단 상세(`checks`)는 포함하지 않고, COMPLETED면 `result.json`의 `summary`를 그대로 포함한다(구조는 AI 소유).
+        baseline 후보를 고를 때는 `status=COMPLETED&cameraView=...`로 거른다.
       parameters:
         - name: status
           in: query
@@ -336,6 +307,18 @@ paths:
           description: 상태 필터
           schema:
             $ref: '#/components/schemas/AnalysisStatusCode'
+        - name: cameraView
+          in: query
+          required: false
+          description: 촬영 각도 필터
+          schema:
+            $ref: '#/components/schemas/CameraView'
+        - name: clubType
+          in: query
+          required: false
+          description: 클럽 필터
+          schema:
+            $ref: '#/components/schemas/ClubType'
         - name: page
           in: query
           required: false
@@ -364,16 +347,15 @@ paths:
                   - analysisId: 7e1f2a3b-5c6d-4e7f-8a9b-0c1d2e3f4a5b
                     videoId: 3d9a0b1c-4e5f-4a6b-8c7d-9e0f1a2b3c4d
                     status: COMPLETED
-                    proGolfer:
-                      proGolferId: 6f1c2a9e-3b4d-4e8f-9a1b-2c3d4e5f6a7b
-                      name: Rory McIlroy
-                      nameKo: 로리 매킬로이
-                    referenceSwingId: 0b7e8f9a-1c2d-4e3f-8a9b-0c1d2e3f4a5b
                     cameraView: FACE_ON
                     clubType: DRIVER
-                    overallScore: 72.5
-                    requestedAt: '2026-12-01T09:31:00Z'
-                    completedAt: '2026-12-01T09:33:10Z'
+                    handedness: RIGHT
+                    baselineAnalysisId: null
+                    summary:
+                      note: (result.json의 summary 그대로 — 필드는 AI 스키마 0.3.x 참조)
+                    failure: null
+                    requestedAt: '2026-12-24T09:31:00Z'
+                    completedAt: '2026-12-24T09:33:10Z'
                 page: 0
                 size: 20
                 totalElements: 1
@@ -405,27 +387,31 @@ paths:
                   value:
                     analysisId: 7e1f2a3b-5c6d-4e7f-8a9b-0c1d2e3f4a5b
                     videoId: 3d9a0b1c-4e5f-4a6b-8c7d-9e0f1a2b3c4d
-                    referenceSwingId: 0b7e8f9a-1c2d-4e3f-8a9b-0c1d2e3f4a5b
-                    proGolferId: 6f1c2a9e-3b4d-4e8f-9a1b-2c3d4e5f6a7b
+                    cameraView: FACE_ON
+                    clubType: DRIVER
+                    handedness: RIGHT
+                    baselineAnalysisId: null
                     status: PROCESSING
                     failure: null
-                    requestedAt: '2026-12-01T09:31:00Z'
-                    publishedAt: '2026-12-01T09:31:00Z'
+                    requestedAt: '2026-12-24T09:31:00Z'
+                    publishedAt: '2026-12-24T09:31:00Z'
                     completedAt: null
                 failed:
                   value:
                     analysisId: 7e1f2a3b-5c6d-4e7f-8a9b-0c1d2e3f4a5b
                     videoId: 3d9a0b1c-4e5f-4a6b-8c7d-9e0f1a2b3c4d
-                    referenceSwingId: 0b7e8f9a-1c2d-4e3f-8a9b-0c1d2e3f4a5b
-                    proGolferId: 6f1c2a9e-3b4d-4e8f-9a1b-2c3d4e5f6a7b
+                    cameraView: FACE_ON
+                    clubType: DRIVER
+                    handedness: RIGHT
+                    baselineAnalysisId: null
                     status: FAILED
                     failure:
                       errorCode: VIDEO_TOO_LONG
                       message: 영상이 15초보다 깁니다. 스윙 1회만 담아 15초 이내로 다시 촬영해 주세요.
                       retryable: false
-                    requestedAt: '2026-12-01T09:31:00Z'
-                    publishedAt: '2026-12-01T09:31:00Z'
-                    completedAt: '2026-12-01T09:31:20Z'
+                    requestedAt: '2026-12-24T09:31:00Z'
+                    publishedAt: '2026-12-24T09:31:00Z'
+                    completedAt: '2026-12-24T09:31:20Z'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -437,15 +423,18 @@ paths:
     get:
       tags: [analyses]
       operationId: getAnalysisResult
-      summary: 분석 결과 조회
+      summary: 분석(진단) 결과 조회
       description: |
         `COMPLETED`일 때만 200. 아니면 `409 ANALYSIS_NOT_COMPLETED`.
-        - `summary`, `warnings`: DB에 저장된 `results/{analysisId}/result.json`의 같은 이름 필드를 그대로 전달한다(구조는 AI 소유 `contracts/messages/analysis-result.schema.json`). 백엔드는 해석·변환하지 않는다.
-        - `detail`: 프레임별 상세 파일 `results/{analysisId}/detail.json`(result.json의 `detailRef.key`)의 presigned GET URL. 브라우저가 S3에서 직접 받는다.
-        - `userVideo`: 내 원본 영상 presigned GET URL. 원본 영상은 업로드 **30일 후 S3 수명주기로 삭제**되므로, 서버가 `HeadObject`로 확인해 없으면 `videoAvailable: false`, `userVideo: null`을 준다(결과 요약·상세는 계속 볼 수 있다).
-        - `referenceVideo`: 프로 기준 원본 영상(`references/.../source.{ext}`) presigned GET URL. 없으면 null.
-        - presigned GET URL 만료(s3-keys.md 4절): `userVideo`·`referenceVideo`는 `APP_S3_PRESIGN_VIDEO_GET_TTL`(`PT1H` = 3600초), `detail`은 `APP_S3_PRESIGN_RESULT_GET_TTL`(`PT10M` = 600초). 만료(S3가 403 반환)되면 이 API를 다시 호출한다.
-        - `resultSchemaVersion`의 major가 백엔드가 지원하지 않는 값이면 결과는 반영되지 않고 분석이 `FAILED`(`RESULT_INVALID`)가 되므로, 이 응답의 결과는 항상 지원되는 버전이다.
+        - `result`: DB에 저장된 `results/{analysisId}/result.json` **원문 그대로**(`analysis_result.result_json`). 백엔드는 해석·변환하지 않는다.
+          진단 요약 `summary`, 지표별 판정 `checks[]`(측정값·일반 범위·판정·신뢰도·피드백), `warnings`, 선택 `baselineComparison` 등의 구조와 의미는
+          **AI 소유 `contracts/messages/analysis-result.schema.json`(0.3.x)과 `contracts/rules/swing-metrics.md`가 기준**이다.
+          AI가 필드를 추가해도 이 API는 바뀌지 않는다.
+        - `detail`: 프레임별 상세 파일 `results/{analysisId}/detail.json`(result.json의 `detailRef.key`)의 presigned GET URL. 스켈레톤 오버레이용. 브라우저가 S3에서 직접 받는다.
+        - `userVideo`: 내 원본 영상 presigned GET URL. 원본 영상은 업로드 **30일 후 S3 수명주기로 삭제**되므로, 서버가 `HeadObject`로 확인해 없으면 `videoAvailable: false`, `userVideo: null`을 준다(진단 결과·상세는 계속 볼 수 있다).
+        - `baselineAnalysisId`: 이 분석이 비교한 이전 분석(없으면 null). 그 영상·결과가 필요하면 `GET /analyses/{baselineAnalysisId}/result`를 따로 호출한다.
+        - presigned GET URL 만료(s3-keys.md 4절): `userVideo`는 `APP_S3_PRESIGN_VIDEO_GET_TTL`(`PT1H` = 3600초), `detail`은 `APP_S3_PRESIGN_RESULT_GET_TTL`(`PT10M` = 600초). 만료(S3가 403 반환)되면 이 API를 다시 호출한다.
+        - `resultSchemaVersion`(= `result.schemaVersion`)이 백엔드가 지원하지 않는 버전이면 결과는 반영되지 않고 분석이 `FAILED`(`RESULT_INVALID`)가 되므로, 이 응답의 결과는 항상 지원되는 버전(현재 `0.3.x`)이다.
       parameters:
         - $ref: '#/components/parameters/AnalysisId'
       responses:
@@ -456,34 +445,37 @@ paths:
               schema:
                 $ref: '#/components/schemas/AnalysisResult'
               example:
-                analysisId: 7e1f2a3b-5c6d-4e7f-8a9b-0c1d2e3f4a5b
+                analysisId: 8f2a3b4c-6d7e-4f8a-9b0c-1d2e3f4a5b6c
+                videoId: 4e0b1c2d-5f6a-4b7c-9d8e-0f1a2b3c4d5e
                 status: COMPLETED
-                resultSchemaVersion: 0.1.0
-                overallScore: 72.5
-                summary:
-                  overallScore: 72.5
-                warnings:
-                  - code: CLUB_TYPE_MISMATCH
-                    message: 기준 스윙과 클럽 종류가 달라 일부 지표의 차이가 클 수 있습니다.
-                detail:
-                  url: https://golf-media-123456789012.s3.ap-northeast-2.amazonaws.com/results/7e1f2a3b-5c6d-4e7f-8a9b-0c1d2e3f4a5b/detail.json?X-Amz-Signature=...
-                  expiresAt: '2026-12-01T09:43:00Z'
-                videoAvailable: true
-                userVideo:
-                  url: https://golf-media-123456789012.s3.ap-northeast-2.amazonaws.com/uploads/9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d/3d9a0b1c-4e5f-4a6b-8c7d-9e0f1a2b3c4d.mp4?X-Amz-Signature=...
-                  expiresAt: '2026-12-01T10:33:00Z'
-                referenceVideo:
-                  url: https://golf-media-123456789012.s3.ap-northeast-2.amazonaws.com/references/6f1c2a9e-3b4d-4e8f-9a1b-2c3d4e5f6a7b/0b7e8f9a-1c2d-4e3f-8a9b-0c1d2e3f4a5b/source.mp4?X-Amz-Signature=...
-                  expiresAt: '2026-12-01T10:33:00Z'
-                proGolfer:
-                  proGolferId: 6f1c2a9e-3b4d-4e8f-9a1b-2c3d4e5f6a7b
-                  name: Rory McIlroy
-                  nameKo: 로리 매킬로이
-                referenceSwingId: 0b7e8f9a-1c2d-4e3f-8a9b-0c1d2e3f4a5b
                 cameraView: FACE_ON
                 clubType: DRIVER
-                requestedAt: '2026-12-01T09:31:00Z'
-                completedAt: '2026-12-01T09:33:10Z'
+                handedness: RIGHT
+                baselineAnalysisId: 7e1f2a3b-5c6d-4e7f-8a9b-0c1d2e3f4a5b
+                resultSchemaVersion: 0.3.0
+                result:
+                  schemaVersion: 0.3.0
+                  analysisId: 8f2a3b4c-6d7e-4f8a-9b0c-1d2e3f4a5b6c
+                  status: COMPLETED
+                  summary:
+                    note: (AI 스키마 0.3.x의 summary)
+                  checks:
+                    - metricId: example_metric
+                      note: (AI 스키마 0.3.x의 checks[] 항목 — 측정값·일반 범위·판정·신뢰도·피드백)
+                  warnings: []
+                  baselineComparison:
+                    note: (선택, AI 스키마 0.3.x)
+                  detailRef:
+                    key: results/8f2a3b4c-6d7e-4f8a-9b0c-1d2e3f4a5b6c/detail.json
+                detail:
+                  url: https://golf-media-123456789012.s3.ap-northeast-2.amazonaws.com/results/8f2a3b4c-6d7e-4f8a-9b0c-1d2e3f4a5b6c/detail.json?X-Amz-Signature=...
+                  expiresAt: '2026-12-31T09:43:00Z'
+                videoAvailable: true
+                userVideo:
+                  url: https://golf-media-123456789012.s3.ap-northeast-2.amazonaws.com/uploads/9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d/4e0b1c2d-5f6a-4b7c-9d8e-0f1a2b3c4d5e.mov?X-Amz-Signature=...
+                  expiresAt: '2026-12-31T10:33:00Z'
+                requestedAt: '2026-12-31T09:31:00Z'
+                completedAt: '2026-12-31T09:33:10Z'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -503,7 +495,118 @@ paths:
                 detail: 분석이 아직 완료되지 않았습니다. (현재 상태 PROCESSING)
                 instance: /api/v1/analyses/7e1f2a3b-5c6d-4e7f-8a9b-0c1d2e3f4a5b/result
                 code: ANALYSIS_NOT_COMPLETED
-                timestamp: '2026-12-01T09:32:00Z'
+                timestamp: '2026-12-24T09:32:00Z'
+
+  /metrics:
+    get:
+      tags: [metrics]
+      operationId: getMetricCatalog
+      summary: 진단 지표 카탈로그 (정적)
+      description: |
+        프론트가 지표 이름·설명·측정 방법·일반 범위·출처·주의 문구를 보여줄 수 있도록 AI 소유 지표 카탈로그를 그대로 제공한다.
+        - 원본: AI 소유 `contracts/rules/`의 기계 판독용 카탈로그(`swing-metrics.json` 예정 — 백엔드 요청 004-A1). 사람용 문서는 `swing-metrics.md`.
+        - 백엔드는 빌드 시 그 파일을 리소스(`classpath:rules/swing-metrics.json`)로 복사해 **기동 시 1회 읽고 그대로 응답**한다. DB·S3를 쓰지 않는다.
+          기동 시 `catalogVersion`과 각 `metrics[].metricId`(중복 없음)만 검사한다. 나머지 필드는 해석하지 않는다.
+        - 캐시: `ETag`(카탈로그 파일 내용 해시) + `Cache-Control: private, max-age=3600`. `If-None-Match`가 같으면 `304`.
+        - **판정의 기준은 각 결과의 `checks[]`에 담긴 범위다.** 카탈로그는 설명용이며, 결과를 만든 Lambda의 카탈로그 버전과 다를 수 있다(결과 쪽 범위를 우선 표시).
+      parameters:
+        - name: If-None-Match
+          in: header
+          required: false
+          schema:
+            type: string
+      responses:
+        '200':
+          description: OK
+          headers:
+            ETag:
+              schema:
+                type: string
+            Cache-Control:
+              schema:
+                type: string
+                example: private, max-age=3600
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MetricCatalog'
+              example:
+                catalogVersion: 0.1.0
+                metrics:
+                  - metricId: example_metric
+                    note: (AI 카탈로그 항목 그대로 — 이름·설명·적용 cameraView·단위·클럽별 범위·출처 등)
+        '304':
+          description: 변경 없음
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/OriginNotVerified'
+
+  /metrics/{metricId}/history:
+    get:
+      tags: [metrics]
+      operationId: getMetricHistory
+      summary: 지표 추이 (내 분석들에서 같은 지표의 변화)
+      description: |
+        성장 추적용. `COMPLETED`인 내 분석 중 `result.json`의 `checks[]`에 이 `metricId`가 있는 것을 골라, 각 분석의 해당 `checks[]` 항목을 **그대로** 돌려준다.
+        - 별도 테이블 없이 `analysis_result.result_json`(JSONB)에서 조회한다(1인용, 수백 건 규모 — erd.md 설계 결정 3).
+        - 정렬: 최근 `limit`개를 고른 뒤 `completedAt` **오름차순**(차트에 바로 쓰기 쉽게).
+        - `metricId`가 카탈로그(`GET /metrics`)에 없으면 `404 METRIC_NOT_FOUND`. 카탈로그에 있지만 측정된 분석이 없으면 `items: []`.
+        - 같은 분석의 `checks[]`에 같은 `metricId`가 여러 번 나오면 첫 항목만 쓴다(AI에 유일성 요청 004-A2).
+        - 값이 비교 가능한지(측정 불가·낮은 신뢰도 표시 등)는 항목 안의 AI 필드로 프론트가 판단한다. 클럽에 따라 범위가 다를 수 있으므로 `clubType` 필터를 권장한다.
+      parameters:
+        - name: metricId
+          in: path
+          required: true
+          description: 카탈로그의 지표 ID(`metrics[].metricId`, `checks[].metricId`)
+          schema:
+            $ref: '#/components/schemas/MetricId'
+        - name: cameraView
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/CameraView'
+        - name: clubType
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/ClubType'
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 30
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MetricHistory'
+              example:
+                metricId: example_metric
+                items:
+                  - analysisId: 7e1f2a3b-5c6d-4e7f-8a9b-0c1d2e3f4a5b
+                    videoId: 3d9a0b1c-4e5f-4a6b-8c7d-9e0f1a2b3c4d
+                    cameraView: FACE_ON
+                    clubType: DRIVER
+                    resultSchemaVersion: 0.3.0
+                    requestedAt: '2026-12-24T09:31:00Z'
+                    completedAt: '2026-12-24T09:33:10Z'
+                    check:
+                      metricId: example_metric
+                      note: (result.json checks[] 항목 그대로)
+        '400':
+          $ref: '#/components/responses/ValidationFailed'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/OriginNotVerified'
+        '404':
+          $ref: '#/components/responses/NotFound'
 
 components:
   securitySchemes:
@@ -516,12 +619,6 @@ components:
         별도로 CloudFront가 붙이는 `X-Origin-Verify`도 서버가 검사한다(브라우저는 보내지 않음, 상단 설명 참고).
 
   parameters:
-    ProGolferId:
-      name: proGolferId
-      in: path
-      required: true
-      schema:
-        $ref: '#/components/schemas/Uuid'
     VideoId:
       name: videoId
       in: path
@@ -549,7 +646,7 @@ components:
             detail: 유효한 API 키가 필요합니다.
             instance: /api/v1/analyses
             code: UNAUTHORIZED
-            timestamp: '2026-12-01T09:30:00Z'
+            timestamp: '2026-12-24T09:30:00Z'
     OriginNotVerified:
       description: |
         CloudFront를 거치지 않은 요청 (`ORIGIN_NOT_VERIFIED`). `X-Origin-Verify` 헤더가 없거나 `APP_ORIGIN_VERIFY_SECRET`과 다름.
@@ -565,9 +662,9 @@ components:
             detail: 허용되지 않은 경로의 요청입니다.
             instance: /api/v1/analyses
             code: ORIGIN_NOT_VERIFIED
-            timestamp: '2026-12-01T09:30:00Z'
+            timestamp: '2026-12-24T09:30:00Z'
     NotFound:
-      description: 리소스 없음 (`PRO_GOLFER_NOT_FOUND`, `REFERENCE_SWING_NOT_FOUND`, `VIDEO_NOT_FOUND`, `ANALYSIS_NOT_FOUND`)
+      description: 리소스 없음 (`VIDEO_NOT_FOUND`, `ANALYSIS_NOT_FOUND`, `METRIC_NOT_FOUND`)
       content:
         application/problem+json:
           schema:
@@ -579,7 +676,7 @@ components:
             detail: 분석을 찾을 수 없습니다.
             instance: /api/v1/analyses/7e1f2a3b-5c6d-4e7f-8a9b-0c1d2e3f4a5b
             code: ANALYSIS_NOT_FOUND
-            timestamp: '2026-12-01T09:30:00Z'
+            timestamp: '2026-12-24T09:30:00Z'
     ValidationFailed:
       description: 요청 형식 오류 (`VALIDATION_FAILED`, `UNSUPPORTED_CONTENT_TYPE`, `FILE_TOO_LARGE`)
       content:
@@ -593,7 +690,7 @@ components:
             detail: 영상 파일은 200MiB(209,715,200바이트) 이하여야 합니다.
             instance: /api/v1/videos/upload-url
             code: FILE_TOO_LARGE
-            timestamp: '2026-12-01T09:30:00Z'
+            timestamp: '2026-12-24T09:30:00Z'
             errors:
               - field: contentLength
                 reason: 209715200 이하여야 합니다.
@@ -604,16 +701,26 @@ components:
       format: uuid
       pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
       description: UUID v4, 소문자
+    UuidOrNull:
+      type: string
+      format: uuid
+      nullable: true
+      pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+      description: '`Uuid`와 같은 형식이거나 null'
     CameraView:
       type: string
       enum: [FACE_ON, DOWN_THE_LINE]
-      description: FACE_ON=정면, DOWN_THE_LINE=측면 후방
+      description: FACE_ON=정면, DOWN_THE_LINE=측면 후방. 적용되는 지표 집합이 각도마다 다르다(결정 004 D2)
     ClubType:
       type: string
       enum: [DRIVER, IRON, WEDGE]
     Handedness:
       type: string
       enum: [RIGHT, LEFT]
+    MetricId:
+      type: string
+      pattern: '^[A-Za-z0-9_.-]{1,64}$'
+      description: 지표 ID. 값 목록은 AI 소유 카탈로그(`contracts/rules/swing-metrics.md`)가 기준이며 백엔드는 형식만 검사한다
     AnalysisStatusCode:
       type: string
       enum: [PENDING, PROCESSING, COMPLETED, FAILED]
@@ -631,12 +738,14 @@ components:
         - VALIDATION_FAILED
         - UNSUPPORTED_CONTENT_TYPE
         - FILE_TOO_LARGE
-        - PRO_GOLFER_NOT_FOUND
-        - REFERENCE_SWING_NOT_FOUND
         - VIDEO_NOT_FOUND
         - ANALYSIS_NOT_FOUND
+        - METRIC_NOT_FOUND
         - UPLOAD_NOT_FOUND
-        - VIDEO_REFERENCE_MISMATCH
+        - BASELINE_NOT_FOUND
+        - BASELINE_NOT_COMPLETED
+        - BASELINE_VIEW_MISMATCH
+        - BASELINE_POSE_UNAVAILABLE
         - ANALYSIS_NOT_COMPLETED
         - QUEUE_PUBLISH_FAILED
         - INTERNAL_ERROR
@@ -668,7 +777,7 @@ components:
           format: date-time
         errors:
           type: array
-          description: '`VALIDATION_FAILED` 등 필드 검증 오류일 때 필드별 오류'
+          description: '`VALIDATION_FAILED`, `BASELINE_*` 등 필드 관련 오류일 때 필드별 오류'
           items:
             type: object
             required: [field, reason]
@@ -695,7 +804,6 @@ components:
       description: |
         `PresignedUrl`과 같은 형식이거나 null. (OpenAPI 3.0.3에서 `nullable`은 `allOf` 참조에 적용되지 않아 따로 정의)
         - `AnalysisResult.userVideo`: `videoAvailable`이 false면 null
-        - `AnalysisResult.referenceVideo`: 기준 원본 영상이 없으면 null
       required: [url, expiresAt]
       properties:
         url:
@@ -705,105 +813,9 @@ components:
           type: string
           format: date-time
 
-    ReferenceSwingBrief:
-      type: object
-      required: [referenceSwingId, cameraView, clubType]
-      properties:
-        referenceSwingId:
-          $ref: '#/components/schemas/Uuid'
-        cameraView:
-          $ref: '#/components/schemas/CameraView'
-        clubType:
-          $ref: '#/components/schemas/ClubType'
-
-    ReferenceSwing:
-      allOf:
-        - $ref: '#/components/schemas/ReferenceSwingBrief'
-        - type: object
-          required: [handedness]
-          properties:
-            handedness:
-              $ref: '#/components/schemas/Handedness'
-            fps:
-              type: number
-              nullable: true
-              description: 기준 시퀀스 fps(샘플링 후, pose.json `video.fps`)
-            frameCount:
-              type: integer
-              nullable: true
-            durationSec:
-              type: number
-              nullable: true
-              description: 기준 시퀀스 길이(초, 소수). pose.json `video.durationSec` 그대로
-            videoUrl:
-              type: string
-              format: uri
-              nullable: true
-              description: 기준 원본 영상(`source.{ext}`) presigned GET URL(3600초). 기준 영상이 없으면 null.
-            videoUrlExpiresAt:
-              type: string
-              format: date-time
-              nullable: true
-
-    ProGolferBrief:
-      type: object
-      required: [proGolferId, name]
-      properties:
-        proGolferId:
-          $ref: '#/components/schemas/Uuid'
-        name:
-          type: string
-        nameKo:
-          type: string
-          nullable: true
-
-    ProGolferSummary:
-      allOf:
-        - $ref: '#/components/schemas/ProGolferBrief'
-        - type: object
-          required: [handedness, availableSwings]
-          properties:
-            country:
-              type: string
-              nullable: true
-              description: 국가 코드(자유 문자열, 예 KOR, USA, NIR)
-            handedness:
-              $ref: '#/components/schemas/Handedness'
-            profileImageUrl:
-              type: string
-              format: uri
-              nullable: true
-            availableSwings:
-              type: array
-              items:
-                $ref: '#/components/schemas/ReferenceSwingBrief'
-
-    ProGolferDetail:
-      allOf:
-        - $ref: '#/components/schemas/ProGolferBrief'
-        - type: object
-          required: [handedness, referenceSwings]
-          properties:
-            country:
-              type: string
-              nullable: true
-            handedness:
-              $ref: '#/components/schemas/Handedness'
-            description:
-              type: string
-              nullable: true
-            profileImageUrl:
-              type: string
-              format: uri
-              nullable: true
-            referenceSwings:
-              type: array
-              items:
-                $ref: '#/components/schemas/ReferenceSwing'
-
     CreateUploadUrlRequest:
       type: object
-      required: [fileName, contentType, contentLength, cameraView, clubType]
+      required: [fileName, contentType, contentLength]
       properties:
         fileName:
           type: string
@@ -819,14 +831,6 @@ components:
           minimum: 1
           maximum: 209715200
           description: 파일 바이트 수(`File.size`). presigned PUT의 `Content-Length`로 서명된다. 최대 200MiB.
-        cameraView:
-          $ref: '#/components/schemas/CameraView'
-        clubType:
-          $ref: '#/components/schemas/ClubType'
-        handedness:
-          allOf:
-            - $ref: '#/components/schemas/Handedness'
-          description: (선택) 이 영상의 타석 방향. 생략하면 사용자 기본값(RIGHT).
 
     CreateUploadUrlResponse:
       type: object
@@ -858,45 +862,40 @@ components:
 
     RequestAnalysisRequest:
       type: object
-      required: [referenceSwingId]
+      required: [cameraView, clubType]
       properties:
-        referenceSwingId:
-          $ref: '#/components/schemas/Uuid'
+        cameraView:
+          $ref: '#/components/schemas/CameraView'
+        clubType:
+          $ref: '#/components/schemas/ClubType'
+        handedness:
+          allOf:
+            - $ref: '#/components/schemas/Handedness'
+          description: (선택) 이 스윙의 타석 방향. 생략하면 사용자 기본값(RIGHT).
+        baselineAnalysisId:
+          type: string
+          format: uuid
+          nullable: true
+          pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+          description: |
+            (선택) 비교 기준으로 쓸 이전 내 분석. 같은 사용자, `COMPLETED`, 같은 `cameraView`여야 하고 포즈 시퀀스가 남아 있어야 한다(위반 시 422 `BASELINE_*`).
+            생략하면 진단만 한다. null은 생략과 같다.
 
     AnalysisFailureCode:
       type: string
       description: |
-        분석 실패 사유 코드(`AnalysisFailure.errorCode`, DB `analysis_job.failure_code`). 두 출처를 구분한다.
+        분석 실패 사유 코드(`AnalysisFailure.errorCode`, DB `analysis_job.failure_code`). 0.3.0부터 enum으로 고정하지 않는다(AI 코드가 004 전환으로 바뀌는 중).
 
-        **AI 코드 14개** — Lambda `error.json`의 `errorCode` 그대로. 목록·의미·기본 retryable의 기준은 AI 소유
-        `contracts/messages/analysis-error.schema.json` `$defs/errorCode`이며 이 enum의 앞 14개는 그 복사본이다(AI 스키마가 바뀌면 함께 갱신).
+        **AI 코드** — Lambda `error.json`의 `errorCode` 그대로. 목록·의미·기본 retryable의 기준은 AI 소유
+        `contracts/messages/analysis-error.schema.json` `$defs/errorCode`다. `x-ai-codes`는 참고용 사본(AI 0.2.0 기준)이며 AI 스키마가 우선한다.
 
-        **백엔드 전용 코드 3개** — `error.json`에는 나오지 않고 백엔드가 판정한다.
+        **백엔드 전용 코드 3개**(`x-backend-only-codes`) — `error.json`에는 나오지 않고 백엔드가 판정한다.
         - `ANALYSIS_TIMEOUT`: `PROCESSING`이 `APP_ANALYSIS_TIMEOUT`(`PT120M`)을 넘음(스위퍼). retryable=true
         - `QUEUE_PUBLISH_FAILED`: 분석 요청 SQS 발행 실패, 또는 `PENDING` 10분 초과. retryable=true
         - `RESULT_INVALID`: `result.json`/`error.json` 형식·버전 오류. retryable=false
 
-        프론트는 목록에 없는 값이 와도(AI 스키마 갱신 직후 등) `message`를 그대로 표시한다.
-      enum:
-        # AI 소유 (analysis-error.schema.json $defs/errorCode)
-        - INVALID_REQUEST
-        - VIDEO_NOT_FOUND
-        - VIDEO_DECODE_FAILED
-        - VIDEO_UNSUPPORTED
-        - VIDEO_TOO_SHORT
-        - VIDEO_TOO_LONG
-        - POSE_NOT_DETECTED
-        - LOW_POSE_QUALITY
-        - SWING_NOT_DETECTED
-        - REFERENCE_NOT_FOUND
-        - REFERENCE_INVALID
-        - CAMERA_VIEW_MISMATCH
-        - PROCESSING_TIMEOUT
-        - INTERNAL_ERROR
-        # 백엔드 전용
-        - ANALYSIS_TIMEOUT
-        - QUEUE_PUBLISH_FAILED
-        - RESULT_INVALID
+        프론트는 모르는 값이 와도 `message`를 그대로 표시한다.
+      pattern: '^[A-Z][A-Z0-9_]{0,63}$'
       x-ai-codes: [INVALID_REQUEST, VIDEO_NOT_FOUND, VIDEO_DECODE_FAILED, VIDEO_UNSUPPORTED, VIDEO_TOO_SHORT, VIDEO_TOO_LONG, POSE_NOT_DETECTED, LOW_POSE_QUALITY, SWING_NOT_DETECTED, REFERENCE_NOT_FOUND, REFERENCE_INVALID, CAMERA_VIEW_MISMATCH, PROCESSING_TIMEOUT, INTERNAL_ERROR]
       x-backend-only-codes: [ANALYSIS_TIMEOUT, QUEUE_PUBLISH_FAILED, RESULT_INVALID]
 
@@ -932,66 +931,74 @@ components:
         retryable:
           type: boolean
 
-    AnalysisStatus:
+    AnalysisSettings:
       type: object
-      required: [analysisId, videoId, referenceSwingId, proGolferId, status, requestedAt]
+      description: 분석 요청 시 정한 설정(분석마다 저장된다)
+      required: [cameraView, clubType, handedness, baselineAnalysisId]
       properties:
-        analysisId:
-          $ref: '#/components/schemas/Uuid'
-        videoId:
-          $ref: '#/components/schemas/Uuid'
-        referenceSwingId:
-          $ref: '#/components/schemas/Uuid'
-        proGolferId:
-          $ref: '#/components/schemas/Uuid'
-        status:
-          $ref: '#/components/schemas/AnalysisStatusCode'
-        failure:
-          $ref: '#/components/schemas/AnalysisFailureOrNull'
-        requestedAt:
-          type: string
-          format: date-time
-        publishedAt:
-          type: string
-          format: date-time
-          nullable: true
-          description: SQS 발행 시각(= PROCESSING 진입). 발행 전이거나 발행 실패면 null
-        completedAt:
-          type: string
-          format: date-time
-          nullable: true
-          description: COMPLETED 또는 FAILED가 된 시각
-
-    AnalysisListItem:
-      type: object
-      required: [analysisId, videoId, status, proGolfer, referenceSwingId, cameraView, clubType, requestedAt]
-      properties:
-        analysisId:
-          $ref: '#/components/schemas/Uuid'
-        videoId:
-          $ref: '#/components/schemas/Uuid'
-        status:
-          $ref: '#/components/schemas/AnalysisStatusCode'
-        proGolfer:
-          $ref: '#/components/schemas/ProGolferBrief'
-        referenceSwingId:
-          $ref: '#/components/schemas/Uuid'
         cameraView:
           $ref: '#/components/schemas/CameraView'
         clubType:
           $ref: '#/components/schemas/ClubType'
-          description: 사용자 영상의 클럽 종류
-        overallScore:
-          type: number
-          nullable: true
-          description: COMPLETED이고 결과에 `summary.overallScore`가 있을 때만 값이 있음(0~100, 실력 점수가 아닌 기준 대비 유사도)
-        requestedAt:
-          type: string
-          format: date-time
-        completedAt:
-          type: string
-          format: date-time
-          nullable: true
+        handedness:
+          $ref: '#/components/schemas/Handedness'
+        baselineAnalysisId:
+          $ref: '#/components/schemas/UuidOrNull'
+
+    AnalysisStatus:
+      allOf:
+        - $ref: '#/components/schemas/AnalysisSettings'
+        - type: object
+          required: [analysisId, videoId, status, failure, requestedAt, publishedAt, completedAt]
+          properties:
+            analysisId:
+              $ref: '#/components/schemas/Uuid'
+            videoId:
+              $ref: '#/components/schemas/Uuid'
+            status:
+              $ref: '#/components/schemas/AnalysisStatusCode'
+            failure:
+              $ref: '#/components/schemas/AnalysisFailureOrNull'
+            requestedAt:
+              type: string
+              format: date-time
+            publishedAt:
+              type: string
+              format: date-time
+              nullable: true
+              description: SQS 발행 시각(= PROCESSING 진입). 발행 전이거나 발행 실패면 null
+            completedAt:
+              type: string
+              format: date-time
+              nullable: true
+              description: COMPLETED 또는 FAILED가 된 시각
+
+    AnalysisListItem:
+      allOf:
+        - $ref: '#/components/schemas/AnalysisSettings'
+        - type: object
+          required: [analysisId, videoId, status, summary, failure, requestedAt, completedAt]
+          properties:
+            analysisId:
+              $ref: '#/components/schemas/Uuid'
+            videoId:
+              $ref: '#/components/schemas/Uuid'
+            status:
+              $ref: '#/components/schemas/AnalysisStatusCode'
+            summary:
+              type: object
+              nullable: true
+              additionalProperties: true
+              description: COMPLETED면 `result.json`의 `summary` 그대로(구조는 AI 소유 `analysis-result.schema.json` 0.3.x). 그 밖의 상태는 null
+            failure:
+              $ref: '#/components/schemas/AnalysisFailureOrNull'
+            requestedAt:
+              type: string
+              format: date-time
+            completedAt:
+              type: string
+              format: date-time
+              nullable: true
 
     AnalysisPage:
       type: object
@@ -1012,59 +1019,100 @@ components:
           type: integer
 
     AnalysisResult:
+      allOf:
+        - $ref: '#/components/schemas/AnalysisSettings'
+        - type: object
+          required: [analysisId, videoId, status, resultSchemaVersion, result, detail, videoAvailable, userVideo, requestedAt, completedAt]
+          properties:
+            analysisId:
+              $ref: '#/components/schemas/Uuid'
+            videoId:
+              $ref: '#/components/schemas/Uuid'
+            status:
+              type: string
+              enum: [COMPLETED]
+            resultSchemaVersion:
+              type: string
+              description: '`result.schemaVersion` 복사(AI 계약, 현재 0.3.x)'
+            result:
+              type: object
+              additionalProperties: true
+              description: |
+                `results/{analysisId}/result.json` 원문 그대로. 구조는 AI 소유 `contracts/messages/analysis-result.schema.json`(0.3.x).
+                프론트가 주로 쓰는 필드: `summary`, `checks[]`, `warnings`, (선택) `baselineComparison`. 백엔드는 해석하지 않는다.
+            detail:
+              allOf:
+                - $ref: '#/components/schemas/PresignedUrl'
+              description: '`detail.json`(프레임별 상세·스켈레톤 오버레이용, AI 계약) presigned GET URL. 600초'
+            videoAvailable:
+              type: boolean
+              description: 내 원본 영상을 재생할 수 있는지. 업로드 30일 후 S3에서 삭제되면 false
+            userVideo:
+              $ref: '#/components/schemas/PresignedUrlOrNull'
+            requestedAt:
+              type: string
+              format: date-time
+            completedAt:
+              type: string
+              format: date-time
+
+    MetricCatalog:
       type: object
-      required: [analysisId, status, resultSchemaVersion, summary, warnings, detail, videoAvailable, userVideo, referenceVideo, proGolfer, referenceSwingId, cameraView, clubType, requestedAt, completedAt]
+      description: |
+        AI 소유 지표 카탈로그 파일 그대로. 백엔드가 보장하는 것은 `catalogVersion`과 `metrics[].metricId`(유일)뿐이며,
+        나머지(이름·설명·적용 각도·단위·기준 범위·출처·주의 문구 등)는 AI 카탈로그 정의를 따른다.
+      required: [catalogVersion, metrics]
+      additionalProperties: true
+      properties:
+        catalogVersion:
+          type: string
+        metrics:
+          type: array
+          items:
+            type: object
+            required: [metricId]
+            additionalProperties: true
+            properties:
+              metricId:
+                $ref: '#/components/schemas/MetricId'
+
+    MetricHistory:
+      type: object
+      required: [metricId, items]
+      properties:
+        metricId:
+          $ref: '#/components/schemas/MetricId'
+        items:
+          type: array
+          description: completedAt 오름차순
+          items:
+            $ref: '#/components/schemas/MetricHistoryItem'
+
+    MetricHistoryItem:
+      type: object
+      required: [analysisId, videoId, cameraView, clubType, resultSchemaVersion, requestedAt, completedAt, check]
       properties:
         analysisId:
           $ref: '#/components/schemas/Uuid'
-        status:
-          type: string
-          enum: [COMPLETED]
-        resultSchemaVersion:
-          type: string
-          description: '`result.json`의 `schemaVersion` (AI 계약)'
-        overallScore:
-          type: number
-          nullable: true
-          description: '`summary.overallScore` 복사(편의용)'
-        summary:
-          type: object
-          additionalProperties: true
-          description: '`result.json`의 `summary` 그대로(구조는 `contracts/messages/analysis-result.schema.json`, 소유: AI).'
-        warnings:
-          type: array
-          description: '`result.json`의 `warnings` 그대로. 없으면 빈 배열. 각 항목의 `message`는 그대로 표시해도 된다.'
-          items:
-            type: object
-            additionalProperties: true
-            required: [code, message]
-            properties:
-              code:
-                type: string
-              message:
-                type: string
-        detail:
-          allOf:
-            - $ref: '#/components/schemas/PresignedUrl'
-          description: '`detail.json`(프레임별 상세, AI 계약 `$defs/analysisDetail`) presigned GET URL'
-        videoAvailable:
-          type: boolean
-          description: 내 원본 영상을 재생할 수 있는지. 업로드 30일 후 S3에서 삭제되면 false
-        userVideo:
-          $ref: '#/components/schemas/PresignedUrlOrNull'
-        referenceVideo:
-          $ref: '#/components/schemas/PresignedUrlOrNull'
-        proGolfer:
-          $ref: '#/components/schemas/ProGolferBrief'
-        referenceSwingId:
+        videoId:
           $ref: '#/components/schemas/Uuid'
         cameraView:
           $ref: '#/components/schemas/CameraView'
         clubType:
           $ref: '#/components/schemas/ClubType'
+        resultSchemaVersion:
+          type: string
         requestedAt:
           type: string
           format: date-time
         completedAt:
           type: string
           format: date-time
+        check:
+          type: object
+          additionalProperties: true
+          required: [metricId]
+          description: 그 분석 `result.json`의 `checks[]` 중 `metricId`가 같은 항목 그대로(AI 소유 구조)
+          properties:
+            metricId:
+              $ref: '#/components/schemas/MetricId'

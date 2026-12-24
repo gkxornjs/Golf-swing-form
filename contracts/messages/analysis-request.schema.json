@@ -1,28 +1,27 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://golf-swing-form/contracts/messages/analysis-request.schema.json",
-  "$comment": "status: draft | owner: backend | version: 0.2.0 | 생산자: 백엔드(Spring, 분석 요청 생성 직후 SQS 표준 큐 golf-analysis-request에 발행) | 소비자: AI(Lambda, SQS 이벤트 소스 매핑, 배치 크기 1) | SQS 메시지 본문(Body) 그대로의 JSON. 메시지 속성(MessageAttributes)은 쓰지 않는다. 표준 큐는 at-least-once 전달이므로 소비자는 같은 analysisId를 두 번 받아도 같은 결과(같은 S3 키 덮어쓰기)가 되도록 처리한다. 결과 반영 경로: docs/decisions/003-phase1-pm-decisions.md D1·D2 (S3 ObjectCreated 이벤트 → SQS golf-analysis-result-events → 백엔드 롱 폴링). 키 규칙: contracts/storage/s3-keys.md. | 변경 이력: 0.1.0(2026-12-01) 초안 → 0.2.0(2026-12-21) 003 반영: output을 {bucket, key}에서 {bucket, prefix}로 변경(필수, 호환 안 됨), 성공·실패 파일 규칙(detail.json → result.json 마지막 / 실패는 error.json만) 명시, 키·UUID 패턴 추가(소문자 UUID, uploads/·references/·results/ prefix), video.sizeBytes 상한 209715200, clubType 불일치 허용(경고는 AI), handedness.user 출처 명시.",
+  "$comment": "status: draft | owner: backend | version: 0.3.0 | 생산자: 백엔드(Spring, 분석 요청 생성 직후 SQS 표준 큐 golf-analysis-request에 발행) | 소비자: AI(Lambda, SQS 이벤트 소스 매핑, 배치 크기 1) | SQS 메시지 본문(Body) 그대로의 JSON. 메시지 속성(MessageAttributes)은 쓰지 않는다. 표준 큐는 at-least-once 전달이므로 소비자는 같은 analysisId를 두 번 받아도 같은 결과(같은 S3 키 덮어쓰기)가 되도록 처리한다. 결과 반영 경로: docs/decisions/003-phase1-pm-decisions.md D1·D2 (S3 ObjectCreated 이벤트 → SQS golf-analysis-result-events → 백엔드 롱 폴링). 분석 방식: docs/decisions/004-rule-based-diagnosis.md(규칙 기반 진단, 선택 baseline 비교). 키 규칙: contracts/storage/s3-keys.md. | 변경 이력: 0.1.0(2026-12-01) 초안 → 0.2.0(2026-12-21) 003 반영: output을 {bucket, key}에서 {bucket, prefix}로 변경(필수, 호환 안 됨), 성공·실패 파일 규칙(detail.json → result.json 마지막 / 실패는 error.json만) 명시, 키·UUID 패턴 추가(소문자 UUID, uploads/·references/·results/ prefix), video.sizeBytes 상한 209715200, clubType 불일치 허용(경고는 AI), handedness.user 출처 명시. → 0.3.0(2026-12-24) 004 반영(호환 안 됨): 프로 기준 스윙 제거 — referenceSwingId·proGolferId·reference 필드 삭제, handedness.reference 삭제(handedness는 {user}만). 선택 baseline{analysisId, bucket, key} 추가(이전 내 분석의 포즈 시퀀스 results/{baselineAnalysisId}/pose.json, D4). cameraView·clubType은 기준 스윙과의 일치 조건이 아니라 적용할 지표·기준 범위를 고르는 입력으로 의미 변경. output·video·requestedAt 유지.",
   "title": "AnalysisRequestMessage",
-  "description": "스윙 분석 요청. 사용자 영상(video)을 기준 스윙 포즈 시퀀스(reference)와 비교하고, 결과 파일을 output.prefix 아래에 쓴다.",
+  "description": "스윙 진단 요청. 사용자 영상(video)에서 포즈를 추출해 cameraView·clubType에 맞는 지표를 규칙 기반으로 진단하고(contracts/rules/), baseline이 있으면 이전 내 스윙의 포즈 시퀀스와도 비교한 뒤, 결과 파일을 output.prefix 아래에 쓴다.",
   "type": "object",
   "required": [
     "schemaVersion",
     "analysisId",
     "videoId",
     "video",
-    "referenceSwingId",
-    "reference",
     "cameraView",
     "clubType",
+    "handedness",
     "requestedAt",
     "output"
   ],
   "properties": {
     "schemaVersion": {
-      "description": "이 메시지 포맷의 버전(계약 version과 동일한 semver 문자열). 소비자는 major가 다르면 처리하지 않고 error.json(INVALID_REQUEST)으로 실패 처리한다. 0.x 동안은 minor 변경도 호환되지 않을 수 있다(예: 0.1.0 → 0.2.0의 output 형식 변경).",
+      "description": "이 메시지 포맷의 버전(계약 version과 동일한 semver 문자열). 1.0 이후 소비자는 major가 다르면 처리하지 않고 error.json(INVALID_REQUEST)으로 실패 처리한다. 0.x 동안은 major.minor로 검사한다(현재 지원 범위 0.3.x). 0.2.x 메시지(reference 필수)는 0.3.x 소비자가 처리하지 않는다.",
       "type": "string",
       "pattern": "^\\d+\\.\\d+\\.\\d+$",
-      "examples": ["0.2.0"]
+      "examples": ["0.3.0"]
     },
     "analysisId": {
       "description": "분석 요청 단위 ID. 결과 파일(result.json / error.json)에도 그대로 넣어야 한다.",
@@ -56,45 +55,45 @@
         }
       }
     },
-    "referenceSwingId": {
-      "description": "비교 대상 프로 기준 스윙 ID",
-      "$ref": "#/$defs/uuid"
-    },
-    "proGolferId": {
-      "description": "(선택) 기준 스윙의 프로 ID. 로그·디버깅용. 기준 값은 백엔드 DB",
-      "$ref": "#/$defs/uuid"
-    },
-    "reference": {
-      "description": "기준 포즈 시퀀스 파일 위치(포맷은 AI 계약 contracts/pose/). 키 규칙: references/{proGolferId}/{referenceSwingId}/pose.json",
-      "allOf": [{ "$ref": "#/$defs/s3Object" }],
-      "properties": {
-        "key": {
-          "pattern": "^references/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/pose\\.json$"
-        }
-      }
-    },
     "cameraView": {
-      "description": "사용자가 촬영한 각도. 백엔드는 기준 스윙의 cameraView와 같을 때만 발행한다(다르면 API에서 422). FACE_ON=정면, DOWN_THE_LINE=측면 후방",
+      "description": "사용자가 분석 요청 시 고른 촬영 각도. AI는 이 값으로 적용할 지표 집합을 고른다(결정 004 D2, contracts/rules/swing-metrics.md). FACE_ON=정면, DOWN_THE_LINE=측면 후방. baseline이 있으면 백엔드는 baseline 분석의 cameraView가 이 값과 같을 때만 발행한다(다르면 API에서 422 BASELINE_VIEW_MISMATCH).",
       "type": "string",
       "enum": ["FACE_ON", "DOWN_THE_LINE"]
     },
     "clubType": {
-      "description": "사용자 영상의 클럽 종류(업로드 시 사용자가 선택한 값). 기준 스윙과 달라도 발행한다 — AI가 비교는 하되 CLUB_TYPE_MISMATCH 경고를 붙인다.",
+      "description": "사용자가 분석 요청 시 고른 클럽 종류. AI는 클럽별 기준 범위가 있는 지표에서 이 값으로 범위를 고른다. baseline의 clubType과 달라도 발행한다(비교 경고는 AI가 붙인다).",
       "type": "string",
       "enum": ["DRIVER", "IRON", "WEDGE"]
     },
     "handedness": {
-      "description": "(선택) 타석 방향. user = 업로드 시 사용자가 고른 값(없으면 사용자 기본값), reference = 백엔드 DB의 기준 스윙 값. AI는 user만 사용하고 기준 손잡이는 pose.json 값을 우선한다. 생략 시 AI는 RIGHT로 가정하고 HANDEDNESS_ASSUMED 경고를 붙인다. 백엔드는 항상 채워서 보낸다.",
+      "description": "타석 방향. user = 분석 요청 시 사용자가 고른 값(없으면 사용자 기본값). 백엔드는 항상 채워서 보낸다. 0.2.x의 reference 필드는 삭제됐다(baseline의 손잡이는 baseline pose.json 값을 쓴다).",
       "type": "object",
-      "required": ["user", "reference"],
+      "required": ["user"],
       "properties": {
-        "user": { "$ref": "#/$defs/handedness" },
-        "reference": { "$ref": "#/$defs/handedness" }
+        "user": { "$ref": "#/$defs/handedness" }
+      },
+      "additionalProperties": false
+    },
+    "baseline": {
+      "description": "(선택) 이전 내 스윙과 비교할 때만 있다(결정 004 D4). 사용자가 고른 이전 분석(baselineAnalysisId)이 남긴 포즈 시퀀스 위치. 키는 항상 results/{analysis_id}/pose.json(형식: contracts/pose/, AI 소유)이고 경로의 UUID는 analysisId와 같다. 백엔드는 발행 전에 다음을 확인한다: 같은 사용자의 분석, status COMPLETED, cameraView가 이 메시지의 cameraView와 같음, analysisId가 이 메시지의 analysisId와 다름, HeadObject로 key가 존재함. 그래도 Lambda가 읽지 못하면(삭제·형식 오류) 진단은 계속하고 비교만 건너뛰며 경고를 붙이는 것을 권장한다(백엔드 요청 004-A4). 없으면 진단만 한다.",
+      "type": "object",
+      "required": ["analysisId", "bucket", "key"],
+      "properties": {
+        "analysisId": {
+          "description": "비교 기준이 되는 이전 분석 ID(API의 baselineAnalysisId). 이 메시지의 analysisId와 다르다.",
+          "$ref": "#/$defs/uuid"
+        },
+        "bucket": { "$ref": "#/$defs/bucket" },
+        "key": {
+          "description": "results/{baseline.analysisId}/pose.json",
+          "type": "string",
+          "pattern": "^results/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/pose\\.json$"
+        }
       },
       "additionalProperties": false
     },
     "output": {
-      "description": "결과 파일을 쓸 위치(결정 003 D2). Lambda는 키 규칙을 하드코딩하지 않고 prefix 뒤에 파일 이름을 붙여 쓴다. 성공: {prefix}detail.json을 먼저 쓰고 {prefix}result.json을 **마지막에** 쓴다(형식: analysis-result.schema.json). 처리된 실패: {prefix}error.json만 쓰고 result.json은 쓰지 않는다(형식: analysis-error.schema.json, AI 소유). result.json·error.json 생성이 S3 이벤트 → 결과 큐로 백엔드에 전달된다. 처리 못 한 실패(크래시·타임아웃)는 예외로 끝내 SQS 재시도 후 DLQ로 간다.",
+      "description": "결과 파일을 쓸 위치(결정 003 D2). Lambda는 키 규칙을 하드코딩하지 않고 prefix 뒤에 파일 이름을 붙여 쓴다. 성공: {prefix}pose.json(이후 다른 분석의 baseline으로 쓰임, 백엔드 요청 004-A3)·{prefix}detail.json을 먼저 쓰고 {prefix}result.json을 **마지막에** 쓴다(형식: analysis-result.schema.json, AI 소유). 처리된 실패: {prefix}error.json만 쓰고 result.json은 쓰지 않는다(형식: analysis-error.schema.json, AI 소유). result.json·error.json 생성이 S3 이벤트 → 결과 큐로 백엔드에 전달된다. 처리 못 한 실패(크래시·타임아웃)는 예외로 끝내 SQS 재시도 후 DLQ로 간다.",
       "type": "object",
       "required": ["bucket", "prefix"],
       "properties": {
@@ -147,7 +146,7 @@
   },
   "examples": [
     {
-      "schemaVersion": "0.2.0",
+      "schemaVersion": "0.3.0",
       "analysisId": "7e1f2a3b-5c6d-4e7f-8a9b-0c1d2e3f4a5b",
       "videoId": "3d9a0b1c-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
       "userId": "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d",
@@ -157,20 +156,39 @@
         "contentType": "video/mp4",
         "sizeBytes": 18350080
       },
-      "referenceSwingId": "0b7e8f9a-1c2d-4e3f-8a9b-0c1d2e3f4a5b",
-      "proGolferId": "6f1c2a9e-3b4d-4e8f-9a1b-2c3d4e5f6a7b",
-      "reference": {
-        "bucket": "golf-media-123456789012",
-        "key": "references/6f1c2a9e-3b4d-4e8f-9a1b-2c3d4e5f6a7b/0b7e8f9a-1c2d-4e3f-8a9b-0c1d2e3f4a5b/pose.json"
-      },
       "cameraView": "FACE_ON",
       "clubType": "DRIVER",
-      "handedness": { "user": "RIGHT", "reference": "RIGHT" },
+      "handedness": { "user": "RIGHT" },
       "output": {
         "bucket": "golf-media-123456789012",
         "prefix": "results/7e1f2a3b-5c6d-4e7f-8a9b-0c1d2e3f4a5b/"
       },
-      "requestedAt": "2026-12-01T09:31:00Z"
+      "requestedAt": "2026-12-24T09:31:00Z"
+    },
+    {
+      "schemaVersion": "0.3.0",
+      "analysisId": "8f2a3b4c-6d7e-4f8a-9b0c-1d2e3f4a5b6c",
+      "videoId": "4e0b1c2d-5f6a-4b7c-9d8e-0f1a2b3c4d5e",
+      "userId": "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d",
+      "video": {
+        "bucket": "golf-media-123456789012",
+        "key": "uploads/9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d/4e0b1c2d-5f6a-4b7c-9d8e-0f1a2b3c4d5e.mov",
+        "contentType": "video/quicktime",
+        "sizeBytes": 22020096
+      },
+      "cameraView": "FACE_ON",
+      "clubType": "DRIVER",
+      "handedness": { "user": "RIGHT" },
+      "baseline": {
+        "analysisId": "7e1f2a3b-5c6d-4e7f-8a9b-0c1d2e3f4a5b",
+        "bucket": "golf-media-123456789012",
+        "key": "results/7e1f2a3b-5c6d-4e7f-8a9b-0c1d2e3f4a5b/pose.json"
+      },
+      "output": {
+        "bucket": "golf-media-123456789012",
+        "prefix": "results/8f2a3b4c-6d7e-4f8a-9b0c-1d2e3f4a5b6c/"
+      },
+      "requestedAt": "2026-12-31T09:31:00Z"
     }
   ]
 }

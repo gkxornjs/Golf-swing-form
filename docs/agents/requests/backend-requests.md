@@ -1,11 +1,65 @@
-# 백엔드 → 다른 영역 요청 (1단계, 0.2.0 갱신)
+# 백엔드 → 다른 영역 요청 (1단계, 0.3.0 갱신)
 
-- 작성: 백엔드 에이전트 / 갱신일: 2026-12-21
-- 기준 결정: [`docs/decisions/003-phase1-pm-decisions.md`](../../decisions/003-phase1-pm-decisions.md)
-- 근거 계약(모두 draft **0.2.0**): `contracts/api/openapi.yaml`, `contracts/db/erd.md`, `contracts/messages/analysis-request.schema.json`
+- 작성: 백엔드 에이전트 / 갱신일: 2026-12-24
+- 기준 결정: [`docs/decisions/003-phase1-pm-decisions.md`](../../decisions/003-phase1-pm-decisions.md), [`docs/decisions/004-rule-based-diagnosis.md`](../../decisions/004-rule-based-diagnosis.md)
+- 근거 계약(모두 draft **0.3.0**): `contracts/api/openapi.yaml`, `contracts/db/erd.md`, `contracts/messages/analysis-request.schema.json`
 - 표시: **[필수]**(답이 없으면 백엔드 구현이 막힘) / **[확인]**(가정했으니 맞는지 확인) / **[제안]**
 
-0.1.0의 요청 중 결정 003과 다른 영역 초안으로 해결된 것은 맨 아래 "0.1.0 요청 처리 결과"에 정리했다.
+**최신 요청은 바로 아래 "004 전환" 절이다.** 1~3절과 "0.2.1 정합성 조정"은 0.2.x(프로 비교 전제) 시점의 기록이며, 004 전환 절과 충돌하면 004 전환 절이 우선한다.
+
+---
+
+## 004 전환 (0.3.0, 2026-12-24)
+
+### 백엔드 계약 변경 요약
+
+| 계약 | 변경 |
+|---|---|
+| `openapi.yaml` 0.3.0 | `/pro-golfers*` 삭제. `cameraView`·`clubType`·`handedness`를 업로드 URL 요청 → **분석 요청 본문**으로 이동, 선택 `baselineAnalysisId` + 422 `BASELINE_NOT_FOUND`/`BASELINE_NOT_COMPLETED`/`BASELINE_VIEW_MISMATCH`/`BASELINE_POSE_UNAVAILABLE`. 결과 조회는 `result`(result.json 원문) + `detail`(detail.json URL) + `videoAvailable`/`userVideo`, `referenceVideo`·`proGolfer` 삭제. 목록 `summary`(그대로 전달)·필터 `cameraView`/`clubType`. 신규 `GET /metrics`, `GET /metrics/{metricId}/history`(+ `404 METRIC_NOT_FOUND`) |
+| `erd.md` 0.3.0 | `pro_golfer`·`reference_swing` 삭제(끝 "보류된 설계" 절에 재도입 방법). 분석 설정 3개를 `analysis_job`으로 이동, `baseline_analysis_id` 자기 참조 FK. `overall_score` 삭제, 비정규화 컬럼 없음(근거·재도입 조건 명시). 추이는 JSONB 조회. 결과 지원 버전 `0.3.x` |
+| `analysis-request.schema.json` 0.3.0 | `referenceSwingId`·`proGolferId`·`reference`·`handedness.reference` 삭제. 선택 `baseline{analysisId, bucket, key = results/{baselineAnalysisId}/pose.json}`. `handedness` 필수(`{user}`). `output`·`video`·`requestedAt` 유지 |
+
+유지(결정 003): `X-Origin-Verify` → `X-API-Key` 검사, 결과 큐 롱 폴링·멱등·`result.json` 우선 규칙, 스위퍼(PROCESSING 120분 / PENDING 10분), 업로드 상한 200MiB·15초(Lambda), 상태 의미(`PROCESSING` = SQS 발행).
+
+### 판단 기록
+- **`GET /metrics` 둠.** 프론트가 지표 설명·기준 범위·출처를 보여 줘야 하고(결정 004 D1 "출처 명시"), 카탈로그를 프론트 번들에 복사하면 Lambda와 버전이 어긋나도 알 수 없다. 백엔드는 AI 카탈로그 파일을 빌드 시 리소스로 복사해 그대로 응답만 한다(DB·S3 없음, ETag 캐시). 결과 판정의 기준은 결과 `checks[]`에 담긴 범위라는 점을 명세에 적었다.
+- **`GET /metrics/{metricId}/history` 둠, 테이블은 안 둠.** "성장 추적"은 결정 004의 핵심 가치(무엇을 고칠지 → 고쳐졌는지)라 1차에 필요하다. 다만 1인·수백 건이라 `result_json`의 `checks[]`를 JSONB 경로 조회로 꺼낸다(PostgreSQL 16에서 쿼리·인덱스 실측 확인). 지표 값 테이블은 AI 구조에 DB를 묶으므로 두지 않는다.
+- **비정규화 컬럼 없음.** 목록은 `summary`를 그대로 전달. AI 요약 구조가 확정되지 않았고 정렬·필터 요구가 없다(erd.md 설계 결정 3).
+- **분석 설정을 분석 요청으로 이동.** 적용 지표가 `cameraView`에 따라 달라지므로, 각도를 잘못 골랐을 때 재업로드 없이 다시 진단할 수 있어야 한다.
+
+### 4.1 AI 영역
+
+| # | 우선 | 요청 | 이유 |
+|---|---|---|---|
+| 004-A1 | **[필수]** | 지표 카탈로그의 **기계 판독용 JSON**을 `contracts/rules/swing-metrics.json`(이름은 AI가 정해도 됨, 알려 달라)으로 함께 제공해 달라. 최상위 `catalogVersion`(문자열)과 `metrics[]`, 각 항목에 유일한 `metricId`만 있으면 나머지 구조(이름·설명·적용 `cameraView`·단위·클럽별 범위·출처·주의 문구)는 AI 자유. `swing-metrics.md`와 같은 내용을 유지 | 백엔드가 빌드 시 리소스로 복사해 `GET /metrics`로 그대로 제공. md는 서버가 읽을 수 없음 |
+| 004-A2 | **[필수]** | `analysis-result.schema.json` 0.3.0: `checks[]` 각 항목에 카탈로그와 같은 **`metricId`**(문자열, 패턴 `^[A-Za-z0-9_.-]{1,64}$` 안), **한 결과 안에서 유일**. `summary`는 객체, `checks`는 배열로 고정 | 추이 API가 `checks[].metricId`로만 필터하고 항목을 그대로 전달. 목록 API는 `summary` 객체를 그대로 전달 |
+| 004-A3 | **[필수]** | 성공 시 `{output.prefix}pose.json`(사용자 포즈 시퀀스, `contracts/pose/` 형식)을 **항상** 쓰고, `result.json`보다 먼저 써 달라 | 다음 분석의 baseline 키가 `results/{baselineAnalysisId}/pose.json`로 고정됨. 백엔드는 요청 시 이 파일을 `HeadObject`로 확인(없으면 `422 BASELINE_POSE_UNAVAILABLE`) |
+| 004-A4 | [제안] | `baseline`을 읽지 못하면(삭제·형식 오류·각도 불일치) 분석 전체를 실패시키지 말고 **진단은 끝내고** `baselineComparison`을 빼고 경고(예: `BASELINE_UNAVAILABLE`)를 붙여 달라. `clubType`·`handedness`가 baseline과 다를 때의 경고 코드(예: `BASELINE_CLUB_TYPE_MISMATCH`)도 정의 | baseline은 덤 기능(D4). 백엔드는 클럽·손잡이 불일치를 허용하고 발행함 |
+| 004-A5 | **[필수]** | 메시지 0.3.0 지원: 지원 범위 `0.3.x`, `reference`·`referenceSwingId`·`proGolferId`·`handedness.reference` 없음(0.2.x 메시지는 `INVALID_REQUEST`), `baseline` 선택, `cameraView`·`clubType`은 지표·범위 선택 입력 | 메시지 스키마 0.3.0 |
+| 004-A6 | [확인] | `result.json` 0.3.0에서도 `schemaVersion`, `analysisId`, `status`(const `COMPLETED`), `detailRef.key`(같은 prefix 아래)는 그대로 유지되는가 | 백엔드가 해석하는 필드는 이것과 A2뿐. 지원 버전 `0.3.x`만 받고 0.2.x 결과는 `RESULT_INVALID` |
+| 004-A7 | [확인] | 각 `checks[]` 항목이 **판정에 쓴 기준 범위와 카탈로그 버전**을 함께 담는가(결정 004 D1 "측정값 + 일반 범위 + 판정 + 신뢰도 + 피드백") | 프론트가 결과를 카탈로그 버전과 무관하게 표시. 추이 화면에서 범위가 바뀐 시점을 구분 |
+| 004-A8 | [확인] | `analysis-error.schema.json`의 `errorCode`에서 `REFERENCE_NOT_FOUND`·`REFERENCE_INVALID`·`CAMERA_VIEW_MISMATCH`를 정리(삭제·`BASELINE_*`로 변경)한다면 알려 달라 | 백엔드는 0.3.0부터 AI 코드를 enum으로 고정하지 않고(DB CHECK 없음, OpenAPI 문자열) `x-ai-codes` 참고 목록만 갱신 |
+| 004-A9 | [확인] | `detail.json`(`detailRef`)에 스켈레톤 오버레이용 프레임별 키포인트가 계속 들어가는가 | 결과 조회가 `detail` presigned URL을 오버레이용으로 안내 |
+
+### 4.2 클라우드 영역
+
+| # | 우선 | 요청 | 이유 |
+|---|---|---|---|
+| 004-C1 | **[필수]** | Lambda 역할에 **`s3:GetObject` on `{media}/results/*/pose.json`**(또는 `results/*`) 추가 | baseline 포즈 시퀀스 읽기(D4, 결정 004 영향 "이전 분석 포즈 시퀀스 읽기 권한") |
+| 004-C2 | **[필수]** | `s3-keys.md` 2절에 `results/{analysisId}/pose.json`을 정식 키로(작성 Lambda, 성공 시 `result.json`보다 먼저, 이벤트 없음, 보관 — 다른 분석의 baseline). 7절 이벤트 suffix(`result.json`·`error.json`)는 그대로 | 메시지 `baseline.key` 규칙 |
+| 004-C3 | [확인] | EC2 역할의 `s3:GetObject on results/*` + `s3:ListBucket`(prefix 조건 `results/*` 포함)이 유지되는가 | 백엔드가 baseline `pose.json` `HeadObject`. ListBucket이 없으면 없는 객체가 403이 되어 404와 구분 불가 |
+| 004-C4 | [제안] | `references/` 관련 권한(EC2 `ReferencesRead`, Lambda `references/*` 읽기)과 s3-keys.md 4절 "프로 영상 재생" presign 행은 1차에서 쓰지 않으므로 제거하거나 "보류"로 표시 | 최소 권한. 1차 백엔드는 `references/`에 접근하지 않음 |
+
+### 4.3 프론트 영역
+
+| # | 우선 | 요청 |
+|---|---|---|
+| 004-F1 | 필수 | 프로 선택 화면과 `/pro-golfers` 호출 제거. `POST /videos/upload-url`은 `fileName`, `contentType`, `contentLength`만. 촬영 각도·클럽·타석 방향은 업로드 후 **`POST /videos/{videoId}/analyses` 본문**으로 보낸다(`handedness` 생략 시 RIGHT) |
+| 004-F2 | 필수 | 결과 화면: `GET /analyses/{id}/result`의 `result`(result.json 원문 — 필드는 AI `analysis-result.schema.json` 0.3.x)에서 `summary`·`checks[]`·`warnings`·(선택)`baselineComparison`을 렌더. 스켈레톤 오버레이는 `detail.url`(10분, 직접 `fetch`). `videoAvailable: false`면 원본 삭제 안내. 체형·클럽·스타일에 따라 다를 수 있다는 안내(결정 004 D1) |
+| 004-F3 | 필수 | 이전 내 스윙과 비교(선택): 후보는 `GET /analyses?status=COMPLETED&cameraView={이번 각도}`. 422 `BASELINE_NOT_FOUND`·`BASELINE_NOT_COMPLETED`·`BASELINE_VIEW_MISMATCH`·`BASELINE_POSE_UNAVAILABLE`은 `detail` 메시지 표시 후 baseline 없이 다시 요청하도록 안내. 화면 노출 여부는 프론트 단계에서 결정(D4) |
+| 004-F4 | 필수 | 지표 설명: `GET /metrics`(ETag 지원, 앱 시작 시 1회 + 캐시). 판정 범위는 결과 `checks[]` 쪽 값을 우선 표시하고 카탈로그는 설명·출처용 |
+| 004-F5 | 선택 | 성장 추적: `GET /metrics/{metricId}/history?clubType=&cameraView=&limit=` — `completedAt` 오름차순, `items[].check`는 checks[] 항목 그대로 |
+| 004-F6 | 확인 | 0.2.x → 0.3.0 필드 변경: 상태·목록·결과의 `referenceSwingId`·`proGolferId`·`proGolfer`·`referenceVideo`·`overallScore` 삭제, `cameraView`·`clubType`·`handedness`·`baselineAnalysisId` 추가, 결과 `summary`·`warnings` → `result.summary`·`result.warnings`, 목록 `summary`·`failure` 추가. `failure.errorCode`는 이제 enum이 아니므로 모르는 값은 `message`로 표시 |
 
 ---
 
