@@ -286,3 +286,36 @@ def iter_frames(info: VideoInfo, *, start: float | None = None, end: float | Non
         return _iter_ffmpeg(info, stride, s, end, crop, max_long_side, max_seconds)
     raise ValueError(f"unknown backend {backend}")
 
+
+
+# --------------------------------------------------------------------------- cuts
+
+CUT_MIN_DIFF = 6.0     # mean abs grey difference (0-255) of 48x64 thumbnails
+CUT_ISOLATION = 3.0    # must exceed this multiple of the neighbouring differences
+
+
+def thumbnail(rgb: np.ndarray) -> np.ndarray:
+    import cv2
+
+    g = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+    return cv2.resize(g, (48, 64), interpolation=cv2.INTER_AREA).astype(np.float32)
+
+
+def detect_cuts(diffs: np.ndarray) -> list[int]:
+    """Hard cuts from consecutive-frame thumbnail differences.
+
+    diffs[i] = difference between sampled frames i-1 and i (diffs[0] = 0).
+    A cut is an isolated spike: >= CUT_MIN_DIFF and >= CUT_ISOLATION x the largest
+    difference within +-2 frames. Fast body motion (a downswing) raises several
+    neighbouring differences together, so it is not isolated. Returns the first
+    frame index of each new shot.
+    """
+    d = np.asarray(diffs, dtype=float)
+    cuts = []
+    for i in range(1, len(d)):
+        if d[i] < CUT_MIN_DIFF:
+            continue
+        nb = np.concatenate([d[max(1, i - 2):i], d[i + 1:i + 3]])
+        if nb.size == 0 or d[i] >= CUT_ISOLATION * nb.max():
+            cuts.append(i)
+    return cuts

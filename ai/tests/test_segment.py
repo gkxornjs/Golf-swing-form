@@ -109,3 +109,56 @@ def test_report_is_json_friendly():
     seg = S.detect_swing(body_of(sw), sw.times)
     json.dumps(seg.report(sw.times))
     assert np.isfinite(seg.confidence)
+
+
+def _concat(parts):
+    """Concatenate frame ranges of synthetic swings (simulates an edited / looped clip)."""
+    import copy
+
+    base = copy.deepcopy(parts[0][0])
+    sl = [sw_ for sw_, _ in parts]
+    rng = [r for _, r in parts]
+    base.image = np.concatenate([s.image[a:b] for s, (a, b) in zip(sl, rng)])
+    base.visibility = np.concatenate([s.visibility[a:b] for s, (a, b) in zip(sl, rng)])
+    base.detected = np.concatenate([s.detected[a:b] for s, (a, b) in zip(sl, rng)])
+    base.times = np.arange(len(base.image)) / base.fps
+    return base
+
+
+def test_looped_clip_with_cut_picks_complete_swing():
+    sw = make_swing(noise=0.001, seed=21, pre_sec=1.0)
+    ev = sw.events
+    # starts in the middle of the backswing, plays to the end, then jumps back to address
+    start = (ev["ADDRESS"] + ev["TOP"]) // 2
+    first = len(sw.times) - start
+    looped = _concat([(sw, (start, len(sw.times))), (sw, (0, len(sw.times)))])
+    img, _ = N.clean_landmarks(looped.image, looped.visibility, [first])
+    s0 = N.torso_scale(N.to_pixels(img, looped.width, looped.height))
+    body = N.to_body(img, looped.width, looped.height, s0)
+    seg = S.detect_swing(body, looped.times, looped.visibility, cuts=[first])
+    truth = {k: v + first for k, v in ev.items()}
+    assert_close(seg.events, truth)
+    truncated = [c for c in seg.candidates if c.valid and c.events["ADDRESS"] < first]
+    for c in truncated:
+        assert c.parts["startCaptured"] == 0.0 and c.score < seg.confidence
+
+
+def test_clean_landmarks_does_not_smooth_across_cut():
+    F = 40
+    img = np.zeros((F, 13, 2))
+    img[20:] = 1.0  # hard jump at frame 20
+    vis = np.ones((F, 13))
+    out, _ = N.clean_landmarks(img, vis, [20])
+    assert np.allclose(out[:20], 0.0) and np.allclose(out[20:], 1.0)
+    blurred, _ = N.clean_landmarks(img, vis)
+    assert not np.allclose(blurred[18:22], img[18:22])
+
+
+def test_detect_cuts_isolated_spike_only():
+    from golfswing.video_io import detect_cuts
+
+    d = np.full(60, 1.0)
+    d[0] = 0.0
+    d[30] = 11.0              # loop point
+    d[45:49] = [4, 6.2, 5.9, 5.5]  # fast downswing: high but not isolated
+    assert detect_cuts(d) == [30]

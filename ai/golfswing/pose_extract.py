@@ -16,7 +16,7 @@ import numpy as np
 
 from golfswing import constants as C
 from golfswing.sequence import RawPose
-from golfswing.video_io import Crop, VideoInfo, frame_stride, iter_frames
+from golfswing.video_io import Crop, VideoInfo, detect_cuts, frame_stride, iter_frames, thumbnail
 
 
 class Detector(Protocol):
@@ -84,6 +84,7 @@ class MediaPipeDetector:
 @dataclass
 class ExtractStats:
     frames: int
+    cuts: list[int]
     detected: int
     elapsed_sec: float
     detect_sec: float
@@ -93,7 +94,7 @@ class ExtractStats:
         return 1000.0 * self.detect_sec / max(1, self.frames)
 
     def as_dict(self) -> dict:
-        return {"frames": self.frames, "detectedFrames": self.detected,
+        return {"frames": self.frames, "cuts": list(self.cuts), "detectedFrames": self.detected,
                 "elapsedSec": round(self.elapsed_sec, 2), "detectSec": round(self.detect_sec, 2),
                 "msPerFrame": round(self.ms_per_frame, 1)}
 
@@ -114,12 +115,17 @@ def extract_raw(info: VideoInfo, detector: Detector, *, crop: Crop | None = None
     last_ms = -1
     cx, cy, cw, ch = (crop.x, crop.y, crop.w, crop.h) if crop else (0, 0, info.width, info.height)
     sel = np.asarray(C.MEDIAPIPE_INDICES)
+    diffs: list[float] = []
+    prev_thumb = None
     for fr in iter_frames(info, start=start, end=end, crop=crop, stride=stride,
                           max_seconds=max_seconds, backend=backend):
         ts = int(round(fr.time_sec * 1000.0))
         if ts <= last_ms:
             ts = last_ms + 1  # VIDEO mode needs strictly increasing timestamps
         last_ms = ts
+        th = thumbnail(fr.rgb)
+        diffs.append(0.0 if prev_thumb is None else float(np.abs(th - prev_thumb).mean()))
+        prev_thumb = th
         t1 = time.perf_counter()
         lm = detector.detect(fr.rgb, ts)
         detect_sec += time.perf_counter() - t1
@@ -144,7 +150,8 @@ def extract_raw(info: VideoInfo, detector: Detector, *, crop: Crop | None = None
         visibility=np.asarray(vis, dtype=float).reshape(n, 13),
         width=info.width, height=info.height, source_fps=info.source_fps,
         fps=info.source_fps / stride if info.source_fps else C.TARGET_FPS, frame_stride=stride,
+        cuts=detect_cuts(np.asarray(diffs)),
     )
-    stats = ExtractStats(frames=n, detected=int(np.sum(detected)),
+    stats = ExtractStats(frames=n, cuts=list(raw.cuts), detected=int(np.sum(detected)),
                          elapsed_sec=time.perf_counter() - t0, detect_sec=detect_sec)
     return raw, stats

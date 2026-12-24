@@ -41,7 +41,7 @@ def ref_seq():
     return seq
 
 
-@pytest.fixture
+@pytest.fixture(scope="session")
 def model_path():
     p = os.environ.get("GOLFSWING_POSE_MODEL")
     if not p or not os.path.isfile(p):

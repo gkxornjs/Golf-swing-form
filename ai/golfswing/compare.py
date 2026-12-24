@@ -248,7 +248,8 @@ def compare(user: PoseSequence, ref: PoseSequence, req: CompareRequest,
 
     finite = al.pair_dist[np.isfinite(al.pair_dist)]
     mean_d = float(finite.mean()) if finite.size else float("inf")
-    score = 100.0 * math.exp(-mean_d / C.SCORE_D0) if math.isfinite(mean_d) else 0.0
+    score = (100.0 * math.exp(-max(0.0, mean_d - C.SCORE_D_FLOOR) / C.SCORE_D0)
+             if math.isfinite(mean_d) else 0.0)
 
     # ---------------------------------------------------------------- overlay
     rc_al = aligned(rc)  # (F,13,2) canonical ref pose per user frame

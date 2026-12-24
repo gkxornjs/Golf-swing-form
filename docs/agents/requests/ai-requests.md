@@ -121,7 +121,7 @@ AI 계약: [`ai/docs/pipeline.md`](../../../ai/docs/pipeline.md) v0.2, [`analysi
 - 실패 화면: `error.json`의 `message`는 그대로 보여 줘도 되는 한국어 문장이다. `retryable`로 "다시 분석"/"다시 촬영"을 고른다(백엔드 API도 같은 이름 `failure.errorCode`·`failure.message`·`failure.retryable`을 쓴다, openapi 0.2.1). `FAILED`가 드물게 나중에 `COMPLETED`로 바뀔 수 있다(`result.json` 우선 규칙).
 - `reliability: LOW` 지표는 흐리게 또는 "참고용" 표시, "2D 영상 기반 추정치" 안내, `overallScore`는 실력 점수가 아니라는 안내가 필요하다.
 
-## 6. 2단계 발견 (로컬 CLI 구현 중, 2026-12-24)
+## 6. 2단계 발견 (로컬 CLI 구현·실영상 보정, 2026-12-24)
 
 > 계약 파일은 고치지 않았다(규칙 1). 아래는 PM 결정이 필요한 제안이며, 구현은 현재 계약대로 동작한다.
 
@@ -134,9 +134,12 @@ AI 계약: [`ai/docs/pipeline.md`](../../../ai/docs/pipeline.md) v0.2, [`analysi
 | P2-5 | `analysis-result.schema.json` `detail.reference` / 시드 JSON | 화면 녹화 기준 영상(`source.mp4`)은 UI·자막이 섞여 있어 나란히 보기에 그대로 쓰기 어렵다 | 선택 필드 `detail.reference.video.crop {x,y,w,h}`(또는 시드 `sourceVideoCrop`)로 프론트가 영상 영역만 확대해 보여 주게 하거나, 기준 영상은 crop한 사본을 올리는 것으로 정한다(후자는 계약 변경 없음, AI 배치 옵션 추가) | 프론트·백엔드 |
 | P2-6 | `pipeline.md` 5절 (AI 문서, 반영함) | 실제 입력에 왜글·연습 스윙·연속 드릴이 있어 "최대 속도 ±3초 창" 휴리스틱으로는 스윙 1개를 안정적으로 못 고른다 | 후보 전체 평가 + 신뢰도 점수 방식으로 바꿨다(pipeline.md 13절). FINISH는 "속도 정착 또는 팔로스루 정점 중 먼저"로 확장 | 없음 |
 | P2-7 | `analysis-result.schema.json` `warnings` enum (minor) | 사용자 영상에 스윙 후보가 여러 개였는지, 선택 신뢰도가 낮은지 알릴 코드가 없다 | `MULTIPLE_SWINGS_DETECTED`(후보 2개 이상), `SWING_SELECTION_UNCERTAIN`(신뢰도 0.5 미만) 추가 검토 | 프론트 경고 문구 |
-| P2-8 | 클라우드 A9 / pipeline.md 10절 | **포즈 모델 파일을 받을 수 없어(다운로드 호스트 차단) 추론 시간은 아직 못 쟀다.** 디코딩만 측정: 720×1280 HEVC 229프레임 1.3초(5.6ms/프레임), 1080×1920 HEVC + crop·축소 242프레임 3.4~4.0초(14~16ms/프레임), 2코어 CPU | 모델 확보 후 `tests/test_real_videos.py`와 `extract -v` 로그의 `msPerFrame`으로 측정해 이 표를 갱신 | 클라우드 Lambda 설정 |
+| P2-8 | 클라우드 A9 / pipeline.md 10절 | **실측 완료(로컬, CPU 2코어)**: `pose_landmarker_full` 추론 22.4~23.5ms/프레임(설계 추정 30~80ms보다 빠름). 사용자 720p HEVC 229프레임 pose 단계 7.1초·compare 전체 9.0초, 프로 1080p HEVC 242프레임(crop) pose 단계 9.9~10.3초. 15초 30fps 영상은 웜 약 18~20초로 추정(pipeline.md 13.3) | Lambda 시작값(3008MB/300초) 유지 가능. 4단계에서 Lambda 메모리별 실측으로 확정 | 클라우드 Lambda 설정 |
 | P2-9 | `pipeline.md` 11절 | `mediapipe==1.2.3` 휠(manylinux_2_28, py3-none)에서 API 확인: `from mediapipe.tasks.python import vision`, `BaseOptions`는 `mediapipe.tasks.python.core.base_options`, `mp.Image(image_format=mp.ImageFormat.SRGB, data=...)`, `mp.solutions` 없음. `vision` import 시 `cv2`·`matplotlib`이 실제로 import됨(설계 메모와 일치). OpenCV 5.0(FFmpeg 백엔드)은 HEVC 세로 영상을 회전 적용해 정상 디코딩 | 없음(기록) | 클라우드 Dockerfile |
 | P2-10 | 기준 영상 사용 권리 (PM) | 예시 프로 영상은 제3자 채널의 쇼츠를 촬영한 것이다 | `source.mp4` 업로드(`--copy-source`) 전에 사용 권리 확인 필요(pose-sequence.md 5절 `sourceVideo` 설명대로). 확인 전에는 pose.json만 등록 | PM |
+| P2-11 | `pipeline.md` 4절 품질 게이트 (AI 문서, 반영함) | 영상 전체 기준 핵심 관절 결측 20% 규칙이 정상적인 피니시 손목 가림(프로 왼손목 25.6%)과 탑의 트레일 손목 가림(오른손목 24%)을 실패로 판정했다 | 선택된 스윙 구간만 판정, ADDRESS~IMPACT+0.2초는 엄격·피니시는 어깨·골반만(13.1). `LOW_POSE_QUALITY`의 `detail.scope`로 어느 구간인지 남긴다 | 없음(에러 코드 동일) |
+| P2-12 | 프로 쇼츠 영상 형식 (AI, 반영함) | 쇼츠가 루프되어 3.6초에 장면이 끊기고 어드레스로 점프한다. 스무딩이 이 점프를 빠른 다운스윙처럼 만들었다 | 썸네일 차이로 컷을 찾아 컷 단위로 처리(13.1). 기준 영상 소스로 쇼츠 화면 녹화를 쓸 때는 루프·자막·UI가 흔하므로, 가능하면 원본 영상 1스윙 구간을 받는 것을 권장 | PM(기준 영상 확보 방식) |
+| P2-13 | `analysis-result` `summary.overallScore` (AI, 반영함) | 같은 프로의 두 스윙끼리도 기존 공식으로 약 30점 → 점수가 측정 잡음에 지배됨 | `100·exp(−max(0, d−0.4)/0.5)`로 변경(같은 프로 약 74, 사용자 56). 스키마 설명("휴리스틱 점수, 상대 비교용")은 그대로라 계약 변경 없음. **같은 사람이 같은 스윙을 2~3회 찍은 영상**이 있으면 보정 가능 — PM에게 촬영 요청 | 프론트 점수 안내 문구(실력 점수 아님) 유지 |
 
 ## 변경 이력
 
@@ -146,3 +149,4 @@ AI 계약: [`ai/docs/pipeline.md`](../../../ai/docs/pipeline.md) v0.2, [`analysi
 | 2026-12-21 | 결정 003 반영: 실패 `result.json` 주장과 `error.json` 제거 요청 철회, 처리 시작 알림 제안 철회, Lambda 시작값 수용, 클라우드·백엔드 요청 답변 표 정리, 남은 불일치(C1~C5)·새 요청(B-1~B-6) 추가 |
 | 2026-12-21 | **0.2.1 정합성 조정**(오케스트레이터): C1~C5·B-1~B-6 해결됨 표시, B-2를 통일 규칙 문장으로, 스위퍼 이름·값 `APP_ANALYSIS_TIMEOUT`=`PT120M`, `durationSec` 변환 서술 정정, 프론트 전달 사항에 API 필드 이름(`failure.errorCode`) 반영 |
 | 2026-12-24 | 2단계 로컬 CLI 구현 중 발견 사항(6절 P2-1~P2-10) 추가 |
+| 2026-12-24 | 실영상·실모델 보정: P2-8 실측값으로 갱신, P2-11~P2-13 추가 |

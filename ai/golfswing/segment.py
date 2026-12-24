@@ -4,14 +4,18 @@ The design heuristic assumes one swing per video. Real inputs can contain
 waggles, practice swings or (for drill clips) several swings in a row, so this
 module first finds every (TOP, IMPACT) pair, builds full event sets for each
 candidate, rejects implausible ones, and picks the "most complete" swing by a
-score in [0, 1]:
+score in [0, 1] (weights in SCORE_WEIGHTS):
 
-  0.35 * top height     (hand rise ADDRESS->TOP, full swing ~1.6 torso lengths)
-  0.20 * follow-through (hand rise IMPACT->FINISH)
-  0.20 * relative peak downswing hand speed (vs. the fastest candidate)
+  0.30 * top height     (hand rise ADDRESS->TOP, full swing ~1.6 torso lengths)
+  0.15 * follow-through (hand rise IMPACT->FINISH)
+  0.15 * relative peak downswing hand speed (vs. the fastest candidate)
   0.10 * tempo plausibility (backswing/downswing ratio in [2, 5])
-  0.05 * stable address
+  0.10 * stable address
+  0.10 * start captured (ADDRESS at least 0.3 s after the clip/cut start)
   0.10 * mean visibility of core joints within ADDRESS..FINISH
+
+Hard cuts (looped shorts) split the sequence into shots; a candidate never
+spans a cut.
 
 If the best score is below MIN_CONFIDENCE the swing is rejected and the caller
 should fall back to a manual window (``--start/--end``) or manual events.
@@ -32,9 +36,24 @@ from golfswing.normalize import fill_for_signal, hand_mid
 MIN_CONFIDENCE = 0.35
 TOP_PROMINENCE = 0.4          # torso lengths: hand must rise at least this much
 ADDRESS_RADIUS = 0.10         # torso lengths: "left the rest position"
-IMPACT_HEIGHT_MARGIN = 0.15   # torso lengths above address hand height
+IMPACT_HEIGHT_MARGIN = 0.15   # torso lengths above address hand height (minimum)
+IMPACT_RISE_FRACTION = 0.25   # ... or this share of the ADDRESS->TOP hand rise
+FINISH_RISE_FRACTION = 0.5    # follow-through peak must rise this share of the backswing rise
+TOP_PLATEAU = 0.03            # torso lengths: frames this close to the max height are "the top"
 STILL_SPEED = 1.0             # torso lengths / s
 FULL_TOP_RISE = 1.6
+MIN_PRE_ADDRESS_SEC = 0.3     # an address closer than this to a clip/cut start = swing joined mid-way
+
+# candidate score weights (sum 1.0)
+SCORE_WEIGHTS = {
+    "topHeight": 0.30,
+    "followThrough": 0.15,
+    "speed": 0.15,
+    "tempo": 0.10,
+    "stableAddress": 0.10,
+    "startCaptured": 0.10,
+    "visibility": 0.10,
+}
 FULL_FOLLOW_RISE = 1.4
 
 WARNING_MESSAGES = {
@@ -93,7 +112,11 @@ class Segmentation:
 
 def hand_signals(body: np.ndarray, times: np.ndarray) -> tuple[np.ndarray, np.ndarray, float]:
     """Hand midpoint (gap-filled), hand speed (torso lengths/s) and fps."""
-    H = fill_for_signal(hand_mid(body))
+    # fill each wrist on its own before averaging: switching between "both wrists"
+    # and "one wrist" when one is occluded would create a fake jump in the signal
+    wrists = fill_for_signal(body[:, [C.L_WRIST, C.R_WRIST]])
+    H = hand_mid(np.concatenate([np.full((len(body), 5, 2), np.nan), wrists,
+                                 np.full((len(body), 6, 2), np.nan)], axis=1))
     if not np.isfinite(H).all():
         raise AnalysisError("SWING_NOT_DETECTED", detail={"reason": "no wrist data"})
     dt = np.diff(times)
@@ -145,9 +168,17 @@ def _find_address(H: np.ndarray, v: np.ndarray, lo: int, top: int, fps: float) -
 
 
 def _find_impact(H: np.ndarray, top: int, addr: int, fps: float, n: int) -> int | None:
+    """First frame after TOP where the hands are back near address height, refined to
+    the frame (+-3) closest to the address hand position.
+
+    "Near" = within max(0.15, 0.25 * hand rise) torso lengths: at impact the hands
+    are usually a bit higher and more forward than at address (shaft lean, hip
+    turn), e.g. +0.24 torso lengths in the pro sample, so a fixed 0.15 is too tight.
+    """
     hy = H[:, 1]
     limit = min(n - 1, top + int(round(C.DOWNSWING_SEC_RANGE[1] * fps)) + 3)
-    target = hy[addr] + IMPACT_HEIGHT_MARGIN
+    rise = hy[top] - hy[addr]
+    target = hy[addr] + max(IMPACT_HEIGHT_MARGIN, IMPACT_RISE_FRACTION * rise)
     below = np.flatnonzero(hy[top + 1:limit + 1] <= target)
     if below.size == 0:
         return None
@@ -157,8 +188,15 @@ def _find_impact(H: np.ndarray, top: int, addr: int, fps: float, n: int) -> int 
     return lo + int(np.argmin(d))
 
 
-def _find_finish(H: np.ndarray, v: np.ndarray, top: int, impact: int, fps: float) -> tuple[int, bool]:
-    """Returns (finish, captured)."""
+def _find_finish(H: np.ndarray, v: np.ndarray, top: int, impact: int, fps: float,
+                 addr: int | None = None) -> tuple[int, bool]:
+    """Returns (finish, captured).
+
+    finish = the earlier of (a) hand speed below 10% of the downswing peak for
+    0.2 s and (b) the first follow-through height peak that is at least half of
+    the ADDRESS->TOP hand rise above the impact height (a smaller bump right after
+    impact is wrist noise / motion blur, seen in the pro sample at +0.35).
+    """
     n = len(H)
     hy = H[:, 1]
     vpk = float(v[top:min(n, impact + 4)].max())
@@ -171,12 +209,14 @@ def _find_finish(H: np.ndarray, v: np.ndarray, top: int, impact: int, fps: float
             break
     # follow-through peak (continuous drills never settle)
     k = max(2, int(round(0.1 * fps)))
+    rise = hy[top] - hy[addr] if addr is not None else 0.6
+    min_follow = max(0.3, FINISH_RISE_FRACTION * rise)
     peak = None
     for f in range(impact + 1, n - 1):
         lo, hi = max(impact + 1, f - k), min(n, f + k + 1)
         if hi - f <= k:  # need look-ahead to call it a peak
             break
-        if hy[f] >= hy[lo:hi].max() and hy[f] - hy[impact] > 0.3:
+        if hy[f] >= hy[lo:hi].max() and hy[f] - hy[impact] > min_follow:
             peak = f
             break
     options = [x for x in (settle, peak) if x is not None]
@@ -222,6 +262,18 @@ def target_direction(body: np.ndarray, handedness: str) -> float:
     return 1.0 if float(np.median(d)) >= 0 else -1.0
 
 
+def _refine_top(H: np.ndarray, v: np.ndarray, top: int, min_idx: int = 0) -> int:
+    """Within the height plateau around the peak, the frame with the lowest hand
+    speed (= the transition), as pipeline.md 5 specifies for equal heights."""
+    hy = H[:, 1]
+    lo = hi = top
+    while lo > min_idx and hy[lo - 1] >= hy[top] - TOP_PLATEAU:
+        lo -= 1
+    while hi < len(hy) - 1 and hy[hi + 1] >= hy[top] - TOP_PLATEAU:
+        hi += 1
+    return lo + int(np.argmin(v[lo:hi + 1]))
+
+
 def _is_backswing_top(H, v, fps, top, side_info) -> tuple[bool, str]:
     """Reject follow-through peaks that look like tops."""
     if side_info is not None:
@@ -249,6 +301,8 @@ def _build_candidate(H, v, fps, times, top, lo, vis, side_info=None) -> Candidat
     if not ok:
         c.reason = why
         return c
+    top = _refine_top(H, v, top, lo + 3)
+    c.top = top
     addr = _find_address(H, v, lo, top, fps)
     rise = hy[top] - hy[addr]
     if rise < TOP_PROMINENCE:
@@ -264,7 +318,7 @@ def _build_candidate(H, v, fps, times, top, lo, vis, side_info=None) -> Candidat
     if impact is None:
         c.reason = "hands did not return to address height"
         return c
-    finish, _ = _find_finish(H, v, top, impact, fps)
+    finish, _ = _find_finish(H, v, top, impact, fps, addr)
     finish = max(finish, impact)
     ev = {"ADDRESS": addr, "TAKEAWAY_END": takeaway, "TOP": top,
           "IMPACT": impact, "FINISH": finish}
@@ -315,32 +369,53 @@ def assess_events_from_signals(H, v, fps, times, events) -> list[str]:
 
 def detect_swing(body: np.ndarray, times: np.ndarray, vis: np.ndarray | None = None, *,
                  handedness: str = "RIGHT", camera_view: str = "FACE_ON",
+                 cuts: list[int] | None = None,
                  min_confidence: float = MIN_CONFIDENCE) -> Segmentation:
     """Find all swing candidates and choose the most complete one.
 
     FACE_ON: a TOP must have the hands on the trail side of the shoulder centre
     (rejects follow-through peaks). DOWN_THE_LINE: the hands must speed up after
     the peak (downswing) instead of slowing down.
+    ``cuts``: first frame of each new shot after a hard cut (looped shorts, edits).
+    A swing candidate never spans a cut.
     """
     times = np.asarray(times, dtype=float)
-    if len(times) < 10:
-        raise AnalysisError("SWING_NOT_DETECTED", detail={"frames": len(times)})
-    H, v, fps = hand_signals(body, times)
-    hy = H[:, 1]
+    n = len(times)
+    if n < 10:
+        raise AnalysisError("SWING_NOT_DETECTED", detail={"frames": n})
+    from golfswing.normalize import segment_bounds
+
+    H_all, v_all, fps = hand_signals(body, times)
+    for c in cuts or []:
+        if 0 < c < n:
+            v_all[c] = 0.0  # the jump across a cut is not hand motion
     k = max(2, int(round(0.15 * fps)))
-    tops = _local_maxima(hy, k)
     lookback = int(round((C.BACKSWING_SEC_RANGE[1] + 0.5) * fps))
-    side_info = None
-    if camera_view == "FACE_ON":
-        sh_x = fill_for_signal((body[:, C.L_SHOULDER, 0] + body[:, C.R_SHOULDER, 0]) / 2.0)
-        side_info = (sh_x, target_direction(body, handedness))
+    direction = target_direction(body, handedness)
     cands: list[Candidate] = []
-    prev_top = 0
-    for top in tops:
-        lo = max(prev_top, top - lookback, 0)
-        c = _build_candidate(H, v, fps, times, top, lo, vis, side_info)
-        cands.append(c)
-        prev_top = top  # any peak (incl. follow-through) bounds the next address search
+    min_start = max(2, int(round(MIN_PRE_ADDRESS_SEC * fps)))
+    for s0, s1 in segment_bounds(n, cuts):
+        if s1 - s0 < 10:
+            continue
+        H, v, t = H_all[s0:s1], v_all[s0:s1], times[s0:s1]
+        vs = vis[s0:s1] if vis is not None else None
+        side_info = None
+        if camera_view == "FACE_ON":
+            sh_x = fill_for_signal((body[s0:s1, C.L_SHOULDER, 0] + body[s0:s1, C.R_SHOULDER, 0]) / 2.0)
+            side_info = (sh_x, direction)
+        prev_top = 0
+        for top in _local_maxima(H[:, 1], k):
+            lo = max(prev_top, top - lookback, 0)
+            c = _build_candidate(H, v, fps, t, top, lo, vs, side_info)
+            prev_top = top  # any peak (incl. follow-through) bounds the next address search
+            if c.valid and c.events is not None:
+                c.parts["startCaptured"] = 1.0 if c.events["ADDRESS"] >= min_start else 0.0
+                if c.parts["startCaptured"] == 0.0 and "ADDRESS_NOT_STABLE" not in c.warnings:
+                    c.warnings.append("ADDRESS_NOT_STABLE")
+            c.top += s0
+            if c.events:
+                c.events = {e: f + s0 for e, f in c.events.items()}
+            cands.append(c)
     valid = [c for c in cands if c.valid]
     if not valid:
         raise AnalysisError("SWING_NOT_DETECTED",
@@ -350,8 +425,7 @@ def detect_swing(body: np.ndarray, times: np.ndarray, vis: np.ndarray | None = N
     for c in valid:
         c.parts["speed"] = c.parts["speed"] / vmax if vmax > 0 else 0.0
         p = c.parts
-        c.score = (0.35 * p["topHeight"] + 0.20 * p["followThrough"] + 0.20 * p["speed"]
-                   + 0.10 * p["tempo"] + 0.05 * p["stableAddress"] + 0.10 * p["visibility"])
+        c.score = sum(SCORE_WEIGHTS[name] * p[name] for name in SCORE_WEIGHTS)
     best = max(valid, key=lambda c: c.score)
     if best.score < min_confidence:
         raise AnalysisError("SWING_NOT_DETECTED",

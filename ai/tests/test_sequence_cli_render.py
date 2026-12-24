@@ -8,6 +8,7 @@ import pytest
 from conftest import build
 from golfswing import schemas
 from golfswing.cli import main
+from golfswing.errors import AnalysisError
 from golfswing.sequence import PoseSequence
 from golfswing.synthetic import make_swing, render_video
 
@@ -120,3 +121,22 @@ def test_cli_extract_missing_model_file(tmp_path, capsys):
     code = main(["extract", str(v), "-o", str(tmp_path / "p.json"), "--camera-view", "FACE_ON",
                  "--model", str(tmp_path / "missing.task")])
     assert code == 2
+
+
+def test_quality_gate_judges_only_the_swing():
+    from golfswing import constants as C
+
+    sw = make_swing(noise=0.001, seed=31, pre_sec=2.0)
+    ev = sw.events
+    # wrists hidden for a long time *before* the swing and in the finish -> allowed
+    gaps = [(C.L_WRIST, 0, 40), (C.L_WRIST, ev["IMPACT"] + 8, 30), (C.R_WRIST, ev["IMPACT"] + 8, 30)]
+    seq, _ = build(make_swing(noise=0.001, seed=31, pre_sec=2.0, gaps=gaps))
+    assert seq.events["TOP"] == pytest.approx(ev["TOP"], abs=2)
+    # trail wrist hidden around the top (behind the head) -> allowed (< 50 %)
+    top_gap = [(C.R_WRIST, ev["TOP"] - 6, 12)]
+    build(make_swing(noise=0.001, seed=31, pre_sec=2.0, gaps=top_gap))
+    # both wrists gone through the downswing -> LOW_POSE_QUALITY
+    down = [(C.L_WRIST, ev["TOP"] - 2, 14), (C.R_WRIST, ev["TOP"] - 2, 14)]
+    with pytest.raises(AnalysisError) as e:
+        build(make_swing(noise=0.001, seed=31, pre_sec=2.0, gaps=down))
+    assert e.value.code in ("LOW_POSE_QUALITY", "SWING_NOT_DETECTED")

@@ -96,23 +96,32 @@ def savgol_smooth(x: np.ndarray, window: int = C.SAVGOL_WINDOW,
     return arr
 
 
-def clean_landmarks(image_raw: np.ndarray, vis: np.ndarray) -> tuple[np.ndarray, float]:
-    """visibility mask -> gap interpolation -> smoothing.
+def segment_bounds(n: int, cuts: list[int] | None) -> list[tuple[int, int]]:
+    """[(start, end_exclusive)] of shots separated by hard cuts (cut = first frame of a new shot)."""
+    edges = [0] + sorted(c for c in (cuts or []) if 0 < c < n) + [n]
+    return [(a, b) for a, b in zip(edges, edges[1:]) if b > a]
+
+
+def clean_landmarks(image_raw: np.ndarray, vis: np.ndarray,
+                    cuts: list[int] | None = None) -> tuple[np.ndarray, float]:
+    """visibility mask -> gap interpolation -> smoothing, never across a hard cut.
 
     Returns (image, interpolated_ratio) where interpolated_ratio is the share of
     joint-frames that were missing (vis < 0.5) but received an interpolated value.
     """
     masked = mask_low_visibility(image_raw, vis)
-    filled = interpolate_gaps(masked)
+    bounds = segment_bounds(len(masked), cuts)
+    filled = np.concatenate([interpolate_gaps(masked[a:b]) for a, b in bounds])
+    smooth = np.concatenate([savgol_smooth(filled[a:b]) for a, b in bounds])
     missing_before = np.isnan(masked[..., 0])
     present_after = ~np.isnan(filled[..., 0])
     interp_ratio = float((missing_before & present_after).sum() / max(1, missing_before.size))
-    return savgol_smooth(filled), interp_ratio
+    return smooth, interp_ratio
 
 
-def core_missing_ratio(image: np.ndarray) -> dict[str, float]:
+def core_missing_ratio(image: np.ndarray, joints: list[int] | None = None) -> dict[str, float]:
     """Missing ratio per core joint after interpolation."""
-    return {C.JOINTS[j]: float(np.isnan(image[:, j, 0]).mean()) for j in C.CORE_JOINTS}
+    return {C.JOINTS[j]: float(np.isnan(image[:, j, 0]).mean()) for j in (joints or C.CORE_JOINTS)}
 
 
 # ----------------------------------------------------------------------- normalization

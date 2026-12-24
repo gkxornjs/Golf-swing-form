@@ -183,6 +183,7 @@ class RawPose:
     source_fps: float
     fps: float
     frame_stride: int
+    cuts: list[int] = field(default_factory=list)  # first frame of each new shot after a hard cut
 
 
 def build_sequence(raw: RawPose, *, kind: str, camera_view: str, club_type: str, handedness: str,
@@ -195,12 +196,13 @@ def build_sequence(raw: RawPose, *, kind: str, camera_view: str, club_type: str,
     det_ratio = float(np.mean(raw.detected))
     if det_ratio < C.MIN_DETECTED_RATIO:
         raise AnalysisError("POSE_NOT_DETECTED", detail={"detectedFrameRatio": round(det_ratio, 3)})
-    image, interp_ratio = N.clean_landmarks(raw.image, raw.visibility)
-    missing = N.core_missing_ratio(image)
-    worst = max(missing, key=missing.get)
-    if missing[worst] > C.MAX_CORE_MISSING_RATIO:
-        raise AnalysisError("LOW_POSE_QUALITY", detail={"joint": worst,
-                                                        "missingRatio": round(missing[worst], 3)})
+    image, interp_ratio = N.clean_landmarks(raw.image, raw.visibility, raw.cuts)
+    # coarse gate on the whole clip: without torso joints nothing below works
+    trunk = N.core_missing_ratio(image, [C.L_SHOULDER, C.R_SHOULDER, C.L_HIP, C.R_HIP])
+    worst = max(trunk, key=trunk.get)
+    if trunk[worst] > 0.5:
+        raise AnalysisError("LOW_POSE_QUALITY", detail={"joint": worst, "scope": "clip",
+                                                        "missingRatio": round(trunk[worst], 3)})
     px = N.to_pixels(image, raw.width, raw.height)
     s0 = N.torso_scale(px)
     if not math.isfinite(s0) or s0 <= 0:
@@ -209,8 +211,18 @@ def build_sequence(raw: RawPose, *, kind: str, camera_view: str, club_type: str,
     if manual_events:
         seg = S.manual_segmentation(body0, raw.times, manual_events)
     else:
-        seg = S.detect_swing(body0, raw.times, raw.visibility, handedness=handedness,
-                             camera_view=camera_view)
+        try:
+            seg = S.detect_swing(body0, raw.times, raw.visibility, handedness=handedness,
+                                 camera_view=camera_view, cuts=raw.cuts)
+        except AnalysisError as e:
+            # if the wrists were missing a lot, that is the more useful explanation
+            wr = N.core_missing_ratio(image, [C.L_WRIST, C.R_WRIST])
+            worst = max(wr, key=wr.get)
+            if e.code == "SWING_NOT_DETECTED" and wr[worst] > C.MAX_CORE_MISSING_RATIO:
+                raise AnalysisError("LOW_POSE_QUALITY", detail={
+                    "joint": worst, "scope": "clip", "missingRatio": round(wr[worst], 3)}) from e
+            raise
+    check_swing_quality(image, raw.times, seg.events)
     scale = N.torso_scale(px, N.address_scale_window(raw.times, seg.events["ADDRESS"]))
     if not math.isfinite(scale) or scale <= 0:
         scale = s0
@@ -228,6 +240,49 @@ def build_sequence(raw: RawPose, *, kind: str, camera_view: str, club_type: str,
         source_video=ids.get("source_video"),
     )
     return seq, seg
+
+
+TRUNK_JOINTS = [C.L_SHOULDER, C.R_SHOULDER, C.L_HIP, C.R_HIP]
+MAX_SINGLE_WRIST_MISSING = 0.5
+
+
+def check_swing_quality(image: np.ndarray, times: np.ndarray, events: dict[str, int]) -> None:
+    """Quality gate on the selected swing only (pipeline.md 4, revised in phase 2).
+
+    ADDRESS .. IMPACT + 0.2 s:
+      * shoulders and hips: each missing in at most MAX_CORE_MISSING_RATIO (20%) of frames
+      * hands: frames with *both* wrists missing at most 20%, and each single wrist at
+        most 50% (face-on, the trail wrist hides behind the head/lead arm at the top;
+        the hand signal then follows the visible wrist)
+    IMPACT + 0.2 s .. FINISH: only shoulders and hips are checked (wrists behind the
+    head in a normal finish are expected).
+    Frames outside the swing (waggles, other swings) are not judged.
+    """
+    a, i, f = events["ADDRESS"], events["IMPACT"], events["FINISH"]
+    fps = 1.0 / float(np.median(np.diff(times))) if len(times) > 1 else C.TARGET_FPS
+    strict_end = min(f, i + int(round(0.2 * fps)))
+    win = image[a:strict_end + 1]
+
+    def fail(joint: str, ratio: float, scope: str) -> AnalysisError:
+        return AnalysisError("LOW_POSE_QUALITY", detail={"joint": joint, "scope": scope,
+                                                         "missingRatio": round(ratio, 3)})
+
+    trunk = N.core_missing_ratio(win, TRUNK_JOINTS)
+    worst = max(trunk, key=trunk.get)
+    if trunk[worst] > C.MAX_CORE_MISSING_RATIO:
+        raise fail(worst, trunk[worst], "ADDRESS-IMPACT")
+    wl, wr = np.isnan(win[:, C.L_WRIST, 0]), np.isnan(win[:, C.R_WRIST, 0])
+    both = float((wl & wr).mean()) if len(win) else 0.0
+    if both > C.MAX_CORE_MISSING_RATIO:
+        raise fail("BOTH_WRISTS", both, "ADDRESS-IMPACT")
+    for name, m in (("LEFT_WRIST", wl), ("RIGHT_WRIST", wr)):
+        if len(win) and float(m.mean()) > MAX_SINGLE_WRIST_MISSING:
+            raise fail(name, float(m.mean()), "ADDRESS-IMPACT")
+    if f > strict_end:
+        trunk = N.core_missing_ratio(image[strict_end + 1:f + 1], TRUNK_JOINTS)
+        worst = max(trunk, key=trunk.get)
+        if trunk[worst] > C.MAX_CORE_MISSING_RATIO:
+            raise fail(worst, trunk[worst], "FOLLOW_THROUGH")
 
 
 def raw_from_synthetic(sw: Any, stride: int = 1) -> RawPose:
