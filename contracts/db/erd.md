@@ -1,7 +1,7 @@
 ```
 status: draft
 owner: backend
-version: 0.3.0
+version: 0.3.1
 ```
 
 # DB 스키마 (ERD)
@@ -107,14 +107,15 @@ erDiagram
 - AI 계약에서 결과가 파일로 나뉜다: `results/{analysisId}/result.json`(진단 요약·지표별 판정 `checks[]`·경고·선택 `baselineComparison`, 수십 KB 이하), `results/{analysisId}/detail.json`(프레임별 데이터, `result.json.detailRef.key`가 가리킴), `results/{analysisId}/pose.json`(사용자 포즈 시퀀스, 나중에 baseline으로 쓰임).
 - **`result.json`은 통째로 `analysis_result.result_json`(JSONB)에 저장**한다. 결과 조회 API는 이 JSON을 **그대로** 응답의 `result`로 내보낸다(S3를 다시 읽지 않음).
 - **`detail.json`은 DB에 넣지 않고 키(`detail_s3_key`)만** 저장한다. 프론트에는 presigned GET URL을 주고 브라우저가 S3에서 직접 받는다(EC2 메모리·전송량 절약).
-- **결과 구조에 의존하지 않는다.** 진단 내용의 구조는 AI 소유 계약(`analysis-result.schema.json` 0.3.x, `contracts/rules/`)이고, JSONB라 구조가 바뀌어도 마이그레이션이 필요 없다. 백엔드가 해석하는 필드는 다음뿐이다.
+- **결과 구조에 의존하지 않는다.** 진단 내용의 구조는 AI 소유 계약(`analysis-result.schema.json` 0.3.x, `contracts/rules/swing-metrics.catalog.json`)이고, JSONB라 구조가 바뀌어도 마이그레이션이 필요 없다. 백엔드가 해석하는 필드는 다음뿐이다.
   | 필드 | 쓰임 |
   |---|---|
   | `schemaVersion` | 지원 범위 검사(현재 `0.3.x`), `result_schema_version` 저장 |
   | `analysisId`, `status` | 파일-분석 일치, `COMPLETED` 확인 |
   | `detailRef.key` | `detail_s3_key` 저장·presigned URL |
   | `summary` | 목록 API에서 **꺼내 그대로 전달**만 함(내부 필드는 읽지 않음) |
-  | `checks[].metricId` | 지표 추이 API의 SQL 필터(아래 4)에서만 씀. 나머지 `checks[]` 필드는 그대로 전달 |
+  | `checks[].metricId` | 지표 추이 API의 SQL 필터(아래 4)에서만 씀. 나머지 `checks[]` 필드(`value`, `unit`, `verdict`, `confidence` 등)는 그대로 전달. AI 0.3.1부터 한 결과 안에서 유일 |
+  | `pipeline.rulesVersion` | 지표 추이 API 응답 항목의 `rulesVersion`으로 꺼내 전달만 함(범위가 바뀐 시점 구분용) |
 - **비정규화 컬럼(종합 점수·판정 개수 등)은 두지 않는다.** 0.2.x의 `overall_score` 컬럼도 삭제했다.
   - 이유: (1) 사용자 1명·분석 수백 건 규모라 목록 20행마다 `result_json -> 'summary'`를 꺼내는 비용은 무시할 만하다. (2) 004 전환으로 AI의 요약 구조(종합 점수가 있을지, 판정 등급 이름이 무엇일지)가 아직 확정되지 않았고, 컬럼을 두면 그 구조가 바뀔 때마다 DB 마이그레이션과 재반영이 필요하다. (3) 현재 이 값들로 정렬·필터하는 API가 없다.
   - 재도입 조건: 요약 값으로 **정렬·필터**하는 API가 생기거나 분석 수가 수천 건을 넘어 목록이 느려지면, 그때 AI 스키마에서 확정된 필드만 nullable 컬럼으로 추가하고 반영 시 함께 채운다(기존 행은 `result_json`에서 일괄 갱신).
@@ -126,7 +127,8 @@ erDiagram
   ```sql
   SELECT j.analysis_id, j.video_id, j.camera_view, j.club_type, j.requested_at, j.completed_at,
          r.result_schema_version,
-         jsonb_path_query_first(r.result_json, '$.checks[*] ? (@.metricId == $m)', jsonb_build_object('m', :metricId)) AS check_item
+         r.result_json #>> '{pipeline,rulesVersion}' AS rules_version,          -- result.json pipeline.rulesVersion
+         jsonb_path_query_first(r.result_json, '$.checks[*] ? (@.metricId == $m)', jsonb_build_object('m', :metricId)) AS check_item   -- checks[] 항목 하나(metricId 유일)
   FROM analysis_job j JOIN analysis_result r USING (analysis_id)
   WHERE j.status = 'COMPLETED'
     AND (:cameraView IS NULL OR j.camera_view = :cameraView)
@@ -135,11 +137,13 @@ erDiagram
   ORDER BY j.completed_at DESC
   LIMIT :limit;   -- 응답은 애플리케이션에서 오름차순으로 뒤집는다
   ```
+- JSON 경로는 AI 결과 0.3.x의 실제 필드 이름이다: `$.checks[*].metricId`(지표 ID), `$.pipeline.rulesVersion`. 꺼낸 `check_item`(`metricId`, `value`, `unit`, `verdict`, `confidence` 등)은 그대로 API `MetricHistoryItem.check`로 나간다. `checks[].metricId`는 한 결과 안에서 유일하므로(AI 0.3.1) `jsonb_path_query_first`로 충분하다.
 - 인덱스: 현재 규모에서는 순차 스캔으로 충분해 두지 않는다. 느려지면 `CREATE INDEX ... ON analysis_result USING gin (result_json jsonb_path_ops)`를 추가한다(`@?` 연산자로 쿼리 변경).
 
 ### 5. baseline(이전 내 분석과 비교, 결정 004 D4)
 - `analysis_job.baseline_analysis_id`는 같은 테이블을 가리키는 자기 참조 FK(nullable). baseline 포즈 시퀀스의 위치는 규칙으로 정해지므로(`results/{baseline_analysis_id}/pose.json`) 키 컬럼을 따로 두지 않는다.
-- 요청 시 검증(API `POST /videos/{videoId}/analyses`): 같은 사용자(영상 조인), `status = COMPLETED`, `camera_view` 일치, S3 `HeadObject`로 `pose.json` 존재. **DB 제약으로 강제하지 않는다**(요청 시점 조건이라 이후 상태와 무관). 요청 시 `COMPLETED`였던 baseline은 이후 바뀌지 않는다(COMPLETED는 종료 상태).
+- 요청 시 검증(API `POST /videos/{videoId}/analyses`): 같은 사용자(영상 조인), `status = COMPLETED`, `camera_view` 일치, `analysis_result.result_schema_version`이 `0.3.0` 이상(0.3 이후 Lambda가 만든 결과만 `pose.json`이 보장됨, AI 요청 BE-004-2), S3 `HeadObject`로 `pose.json` 존재. **DB 제약으로 강제하지 않는다**(요청 시점 조건이라 이후 상태와 무관). 요청 시 `COMPLETED`였던 baseline은 이후 바뀌지 않는다(COMPLETED는 종료 상태).
+- baseline은 두 층에서 확인한다: 백엔드가 분석 요청 시 422(BASELINE_NOT_FOUND·BASELINE_NOT_COMPLETED·BASELINE_VIEW_MISMATCH·BASELINE_POSE_UNAVAILABLE)로 사전 검증하고, 통과한 뒤에도 Lambda 실행 시점에 baseline pose.json을 읽지 못하거나 형식·촬영 각도가 맞지 않으면 분석을 실패시키지 않고 비교만 건너뛰어 result.json 경고(BASELINE_*)로 알린다.
 - `ON DELETE SET NULL`: 현재 삭제 기능은 없지만, 나중에 분석을 지우더라도 그것을 baseline으로 쓴 분석의 결과(이미 계산된 `baselineComparison`)는 남긴다.
 
 ### 6. 사용자 테이블은 유지하되 최소화
@@ -297,3 +301,4 @@ public interface AnalysisResultIngestionService {
 | 0.2.0 | 2026-12-21 | 결정 003 반영. 결과 반영을 SQS 결과 큐 롱 폴링으로 확정(S3 주기 폴링 전제 제거), 멱등 규칙·`ANALYSIS_TIMEOUT` 덮어쓰기 예외·스위퍼(PROCESSING 120분 / PENDING 10분) 명시. `analysis_job`: `started_at` → `published_at`(PROCESSING = SQS 발행), `failure_retryable` 추가, `failure_message` 1000자. `analysis_result`: `summary` → `result_json`(result.json 전체), `detail_s3_key`·`updated_at` 추가. `reference_swing`: `video_s3_key` → `source_video_s3_key`(source.{ext}), `duration_ms` → `duration_sec`, `handedness` 추가, 유일성을 활성 행 부분 인덱스로. `swing_video`: `handedness` 추가, 크기 상한 209715200. 버킷 환경변수 `APP_S3_BUCKET` → `S3_MEDIA_BUCKET` |
 | 0.2.1 | 2026-12-21 | **0.2.1 정합성 조정**(오케스트레이터). `error.json` 해석을 AI `analysis-error.schema.json` 최상위 필드(`errorCode`, `message`, `retryable`, `occurredAt`)로 고정, 0.1.0 중첩 `error` 호환 제거. 멱등 규칙을 "`result.json`(COMPLETED) 항상 우선, FAILED여도 덮어씀, COMPLETED에 온 `error.json` 무시"로 교체(`ANALYSIS_TIMEOUT` 단독 예외 삭제, `FAILED → COMPLETED` 전이 추가). 환경변수를 architecture.md 7.1 이름으로(`APP_S3_BUCKET`, `APP_SQS_ANALYSIS_RESULT_EVENTS_QUEUE_URL`, `APP_ANALYSIS_TIMEOUT`=`PT120M`). `failure_message` varchar(500)(AI 스키마 상한과 일치). 결과 버전 검사를 0.x major.minor 규칙으로 |
 | 0.3.0 | 2026-12-24 | **결정 004 반영.** `pro_golfer`·`reference_swing` 테이블과 `analysis_job.reference_swing_id` 삭제(→ "보류된 설계" 절). `camera_view`·`club_type`·`handedness`를 `swing_video`에서 `analysis_job`으로 이동(같은 영상을 다른 설정으로 재진단). `analysis_job.baseline_analysis_id`(자기 참조 FK, nullable, `ON DELETE SET NULL`) 추가와 baseline 검증 규칙(설계 결정 5). 진행 중 중복 방지 유니크 인덱스를 `(video_id, camera_view, club_type, handedness, baseline_analysis_id) NULLS NOT DISTINCT`로 변경. `analysis_result.overall_score` 삭제, 비정규화 컬럼을 두지 않는 근거·재도입 조건 명시(설계 결정 3). 지표 추이를 JSONB 조회로(설계 결정 4). 결과 버전 지원 범위 `0.3.x`, 백엔드가 해석하는 결과 필드 목록 갱신(`summary`는 전달만, `checks[].metricId`는 추이 필터만). ID 생성 예외(AI 배치 생성 ID) 삭제 |
+| 0.3.1 | 2026-12-24 | **0.3.1 정합성 조정**(오케스트레이터). baseline 검증에 `result_schema_version` 0.3.0 이상 조건 추가(0.3 이후 Lambda 결과 = `pose.json` 보장), 백엔드 422 사전 검증 + Lambda `BASELINE_*` 경고 두 층 동작 문장 추가(설계 결정 5). 추이 쿼리에 `pipeline.rulesVersion` 추출 추가, JSON 경로가 AI 결과 0.3.x 실제 필드(`checks[].metricId`, `pipeline.rulesVersion`)임을 명시, `checks[].metricId` 유일성(AI 0.3.1) 반영(설계 결정 3·4). 진단 규칙 원본을 `contracts/rules/swing-metrics.catalog.json`으로 |

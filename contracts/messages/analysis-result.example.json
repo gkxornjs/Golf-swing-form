@@ -1,5 +1,5 @@
 {
-  "schemaVersion": "0.3.0",
+  "schemaVersion": "0.3.1",
   "analysisId": "5b2e7c1a-9d3f-4f6e-8a1b-2c4d6e8f0a12",
   "videoId": "a65b40b6-f0d2-44e4-b492-d4e6ef447d77",
   "status": "COMPLETED",
@@ -15,7 +15,7 @@
     "pipelineVersion": "0.3.0",
     "mediapipeVersion": "1.2.3",
     "model": "pose_landmarker_full",
-    "rulesVersion": "0.1.0"
+    "rulesVersion": "0.1.1"
   },
   "warnings": [],
   "swing": {
@@ -351,7 +351,7 @@
     },
     {
       "metricId": "FINISH_BALANCE",
-      "label": "피니시 골반 위치(체중 근사)",
+      "label": "피니시 골반 위치(리드 발 쪽, 체중 근사)",
       "seriesId": "PELVIS_STANCE_POSITION",
       "timing": {
         "kind": "AT_EVENT",

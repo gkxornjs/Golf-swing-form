@@ -1,7 +1,7 @@
-# AI 분석 파이프라인 설계 (v0.3, 결정 004 반영)
+# AI 분석 파이프라인 설계 (v0.3.1, 결정 004 반영)
 
 사용자 스윙 영상 1개를 받아 포즈를 추출하고, 스윙 구간을 나눈 뒤 **지표별 일반 범위 규칙으로 진단(판정·피드백)** 한 결과 JSON을 만드는 과정이다. 요청에 이전 분석(baseline)이 있으면 그 포즈 시퀀스와 DTW로 정렬해 **이전 내 스윙과의 차이**를 덤으로 계산한다.
-관련 계약: [`contracts/rules/swing-metrics.md`](../../contracts/rules/swing-metrics.md)(진단 규칙), [`contracts/pose/pose-sequence.md`](../../contracts/pose/pose-sequence.md), [`contracts/messages/analysis-result.schema.json`](../../contracts/messages/analysis-result.schema.json)(성공), [`contracts/messages/analysis-error.schema.json`](../../contracts/messages/analysis-error.schema.json)(실패), 입력은 백엔드 소유 [`contracts/messages/analysis-request.schema.json`](../../contracts/messages/analysis-request.schema.json)
+관련 계약: [`contracts/rules/swing-metrics.catalog.json`](../../contracts/rules/swing-metrics.catalog.json)(진단 규칙 기계용 원본, 설명본 [`swing-metrics.md`](../../contracts/rules/swing-metrics.md)), [`contracts/pose/pose-sequence.md`](../../contracts/pose/pose-sequence.md), [`contracts/messages/analysis-result.schema.json`](../../contracts/messages/analysis-result.schema.json)(성공), [`contracts/messages/analysis-error.schema.json`](../../contracts/messages/analysis-error.schema.json)(실패), 입력은 백엔드 소유 [`contracts/messages/analysis-request.schema.json`](../../contracts/messages/analysis-request.schema.json)
 기준 결정: [`docs/decisions/003-phase1-pm-decisions.md`](../../docs/decisions/003-phase1-pm-decisions.md) (D1 결과 반영 A, D2 `error.json` 분리, D3 15초·200MiB, D5 기타), [`docs/decisions/004-rule-based-diagnosis.md`](../../docs/decisions/004-rule-based-diagnosis.md) (D1 규칙 기반 진단, D2 뷰별 지표, D3 래그·프로 비교 보류, D4 이전 스윙 비교 선택)
 
 ## 0. 전제와 한계 (먼저 읽을 것)
@@ -11,7 +11,7 @@
 - 촬영 조건이 규칙의 전제다(`swing-metrics.md` 7절): 삼각대 고정, 전신이 화면 안, 카메라 높이 대략 허리~가슴, 정면(FACE_ON)은 몸통 정면에서, 후방(DOWN_THE_LINE)은 타깃 라인 뒤에서. 카메라가 비스듬하거나 기울면 각도 값이 체계적으로 틀어진다(보정하지 않음, 열린 문제). 방송 화면 녹화처럼 카메라가 움직이는 영상은 어드레스 기준 변위 지표가 무효다.
 - MediaPipe는 일반 동작으로 학습된 모델이라 **임팩트 전후(빠른 팔 움직임, 모션 블러)와 백스윙 탑(팔이 머리·몸에 겹침)에서 손목·팔꿈치 오차가 커진다.** 클럽은 추적하지 않는다(클럽 헤드 궤적·페이스 각도는 범위 밖).
 - 골반(hip) 랜드마크는 옷 위에서 추정되는 점이라 어깨보다 부정확하다. 골반 회전 관련 지표는 신뢰도를 낮게 둔다.
-- 손잡이(오른손/왼손 골퍼)에 따라 리드(타깃 쪽) 팔·다리가 바뀐다. 분석 요청 메시지의 선택 필드 `handedness.user`를 쓰고, 없으면 **RIGHT로 가정**한다(경고 `HANDEDNESS_ASSUMED`). baseline 손잡이는 baseline `pose.json` 값을 쓴다.
+- 손잡이(오른손/왼손 골퍼)에 따라 리드(타깃 쪽) 팔·다리가 바뀐다. 분석 요청 메시지의 `handedness.user`를 쓴다. 요청 스키마 0.3.x에서는 필수이고 백엔드가 항상 채우지만, 없으면 `INVALID_REQUEST`로 실패시키지 않고 **RIGHT로 가정**한다(경고 `HANDEDNESS_ASSUMED`, 1.1의 필수 필드 검사에서 예외). baseline 손잡이는 baseline `pose.json` 값을 쓴다.
 
 ## 1. 전체 흐름
 
@@ -44,7 +44,7 @@ SQS 메시지 수신 (analysisId, video{bucket,key}, output{bucket,prefix}, came
 | 검사 | 실패 시 |
 |---|---|
 | 본문이 JSON이 아니거나 `analysisId`·`output`을 읽을 수 없음, `output.bucket ≠ S3_MEDIA_BUCKET`, `output.prefix ≠ results/{analysisId}/` | 결과를 쓸 위치를 믿을 수 없으므로 **아무것도 쓰지 않고 예외** → SQS 재시도 후 DLQ(알람) → 백엔드 스위퍼가 FAILED |
-| 요청 `schemaVersion` 불일치(1.0 이후는 major 비교, 0.x 동안은 major.minor 비교 — 0.3 Lambda는 `0.3.x`만 처리. 0.2→0.3에서 `reference` 필수가 선택 `baseline`으로 바뀌었기 때문), 필수 필드 누락·형식 위반, `video.bucket`/`baseline.bucket ≠ S3_MEDIA_BUCKET`, `video.key`가 `uploads/`로 시작하지 않음, `baseline.key`가 `results/{uuid}/pose.json` 형식이 아니거나 그 uuid ≠ `baseline.analysisId`, `baseline.analysisId` = 요청 `analysisId` | `error.json` `INVALID_REQUEST` |
+| 요청 `schemaVersion` 불일치(1.0 이후는 major 비교, 0.x 동안은 major.minor 비교 — 0.3 Lambda는 `0.3.x`만 처리. 0.2→0.3에서 `reference` 필수가 선택 `baseline`으로 바뀌었기 때문), 필수 필드 누락(`handedness` 제외 — 0절)·형식 위반, `video.bucket`/`baseline.bucket ≠ S3_MEDIA_BUCKET`, `video.key`가 `uploads/`로 시작하지 않음, `baseline.key`가 `results/{uuid}/pose.json` 형식이 아니거나 그 uuid ≠ `baseline.analysisId`, `baseline.analysisId` = 요청 `analysisId` | `error.json` `INVALID_REQUEST` |
 | `HeadObject(video)` 404 | `VIDEO_NOT_FOUND` |
 | `ContentLength > MAX_VIDEO_BYTES`(209,715,200 = 200MiB) — 다운로드하지 않음 | `VIDEO_UNSUPPORTED` (`detail.sizeBytes`) |
 | (baseline 있을 때) baseline `pose.json` 404·403 / 형식·major 불일치 / `cameraView` 다름 | **실패 아님.** 진단은 계속하고 비교만 건너뜀 → `result.json` 경고 `BASELINE_NOT_FOUND` / `BASELINE_INVALID` / `BASELINE_VIEW_MISMATCH`, `baselineComparison` 없음 |
@@ -56,6 +56,7 @@ SQS 메시지 수신 (analysisId, video{bucket,key}, output{bucket,prefix}, came
 - baseline = 사용자가 고른 **이전 분석의 `results/{baselineAnalysisId}/pose.json`**. 0.3 Lambda가 성공한 분석마다 쓰는 파일이다(`pose-sequence.md` 0.3.0). 원본 영상은 30일 후 지워져도 `pose.json`은 남는다.
 - baseline은 요청마다 다르므로 캐시하지 않는다. 읽기 권한은 `results/*/pose.json` GET만 필요하다(클라우드 요청).
 - baseline 단계의 실패는 분석 실패로 만들지 않는다(1.1 표 마지막 행). 진단이 핵심 기능이고 비교는 덤이기 때문이다.
+- baseline은 두 층에서 확인한다: 백엔드가 분석 요청 시 422(BASELINE_NOT_FOUND·BASELINE_NOT_COMPLETED·BASELINE_VIEW_MISMATCH·BASELINE_POSE_UNAVAILABLE)로 사전 검증하고, 통과한 뒤에도 Lambda 실행 시점에 baseline pose.json을 읽지 못하거나 형식·촬영 각도가 맞지 않으면 분석을 실패시키지 않고 비교만 건너뛰어 result.json 경고(BASELINE_*)로 알린다. 백엔드는 baseline 결과의 `schemaVersion`이 0.3.0 이상(= 0.3 이후 Lambda가 만든 COMPLETED 분석, `pose.json` 보장)인 분석만 baseline으로 보낸다. 요청의 baseline 필드는 `baseline{analysisId, bucket, key}`(요청 스키마 0.3.x)로 1절 흐름의 입력과 같다.
 - 이전 0.2 설계의 프로 기준 시퀀스 배치(`references/`)는 보류(004 D3). 코드(배치 CLI)는 남겨 두되 1차 배포 경로에서 쓰지 않는다.
 
 ## 2. 영상 디코딩과 프레임 샘플링
@@ -175,7 +176,7 @@ MediaPipe의 left/right는 **사람 기준(해부학적)** 좌우다.
 
 ### 6.1 규칙 평가 (0.3 추가, 결정 004 D1)
 
-입력: 시계열(6절), 이벤트(5절), 템포, 경고, `cameraView`, `clubType`, 손잡이. 출력: `result.json`의 `checks[]`, `summary`, `pipeline.rulesVersion`. 규칙 원문은 [`contracts/rules/swing-metrics.md`](../../contracts/rules/swing-metrics.md)이고, 코드에는 같은 내용을 데이터(표)로 둔다(문서 버전 = `rulesVersion`).
+입력: 시계열(6절), 이벤트(5절), 템포, 경고, `cameraView`, `clubType`, 손잡이. 출력: `result.json`의 `checks[]`, `summary`, `pipeline.rulesVersion`. 규칙의 기계용 원본은 [`contracts/rules/swing-metrics.catalog.json`](../../contracts/rules/swing-metrics.catalog.json)(설명본 `swing-metrics.md`)이고, 코드는 이 JSON을 이미지에 넣어 읽는 것을 권장한다(`rulesVersion` = `catalogVersion`). `checks[]`에는 지표마다 항목 하나만 넣는다(`metricId`는 결과 안에서 유일 — 백엔드 추이 API가 이 값으로 항목을 고른다).
 
 1. `cameraView`로 지표 세트를 고른다(`swing-metrics.md` 3절). `WEDGE`는 `IRON` 범위.
 2. 지표별 값 계산: 이벤트 시점 값(±1프레임 평균), 변화량(event − baseEvent), 또는 시간 비(템포). 필요한 관절이 null이면 `UNAVAILABLE`.
@@ -293,3 +294,4 @@ Lambda는 메모리에 비례해 CPU를 받는다(1,769MB ≈ 1 vCPU). MediaPipe
 | 0.1 | 2026-12-01 | 초안 |
 | 0.2 | 2026-12-21 | 결정 003 반영: 입력 `output{bucket,prefix}` 기준 키 생성(1.1), 실패는 `error.json` 분리·저장 순서 명시(9절), 영상 상한 15초·200MiB(2절), 처리 상태 알림 미사용, Lambda 시작 설정 3008MB/300초//tmp 1024MB와 실측 후 조정(10절), ECR 1~2개 보관 전제·기준 영상 키 `source.{ext}`(11절·1절) |
 | 0.3 | 2026-12-24 | 결정 004 반영: 프로 기준 시퀀스 필수 조건 제거, 입력 `reference` → 선택 `baseline{analysisId,bucket,key}`(이전 분석의 `pose.json`), 규칙 평가 단계(6.1, `contracts/rules/swing-metrics.md`) 추가, DTW·차이 계산은 baseline이 있을 때만(7·8절), baseline 문제는 실패가 아닌 경고 `BASELINE_*`(1.1), `pose.json` 성공 시 필수·저장 순서 pose → detail → result(9절), 시계열 `HEAD_LIFT`·`PELVIS_STANCE_POSITION` 추가, 하이라이트 제거·유사도 점수 이름 변경, 열린 문제 5~7 추가 |
+| 0.3.1 | 2026-12-24 | **정합성 조정**(오케스트레이터): 규칙 원본을 기계용 `swing-metrics.catalog.json`으로(6.1), `checks[].metricId` 결과 안 유일 명시, baseline 두 층 동작(백엔드 422 사전 검증 + Lambda `BASELINE_*` 경고)과 백엔드의 0.3.0 이상 결과만 baseline 허용을 1.2에 명시, `handedness` 누락 시 `INVALID_REQUEST`가 아닌 RIGHT 가정(0절·1.1 표현 정리) |

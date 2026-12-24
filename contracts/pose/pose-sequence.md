@@ -1,7 +1,7 @@
 ```
 status: draft
 owner: ai
-version: 0.3.0
+version: 0.3.1
 ```
 
 # 포즈 시퀀스 포맷 (`pose.json`)
@@ -16,9 +16,9 @@ version: 0.3.0
 
 - **저장 보장**: 0.3.0 Lambda는 분석이 성공하면 `pose.json` → `detail.json` → `result.json` 순서로 쓴다. 따라서 `result.json`이 있는(백엔드가 `COMPLETED`로 반영한) 분석은 `pose.json`이 있다. 실패(`error.json`)한 분석은 `pose.json`을 쓰지 않는다. `result.json`의 `poseRef.key`에 위치가 실린다.
 - `results/`는 수명주기 삭제가 없다(`s3-keys.md` 6절). 사용자가 분석을 삭제하면 `pose.json`도 함께 지워지고, 그 분석은 더는 baseline으로 쓸 수 없다(Lambda는 `BASELINE_NOT_FOUND` 경고를 남기고 진단만 한다).
-- 0.3.0 이전(0.2.x Lambda)에 완료된 분석에는 `pose.json`이 없을 수 있다. 백엔드는 baseline 후보를 0.3.0 이후 완료 분석으로 제한하거나, 없으면 같은 경고로 처리된다.
+- 0.3.0 이전(0.2.x Lambda)에 완료된 분석에는 `pose.json`이 없을 수 있다. 백엔드는 결과 `schemaVersion`이 0.3.0 이상인 분석만 baseline으로 허용하고 `HeadObject`로 존재도 확인한다(아니면 API `422 BASELINE_POSE_UNAVAILABLE`). 그 뒤 Lambda 시점에 읽지 못하면 `BASELINE_NOT_FOUND` 경고로 처리된다.
 
-S3 버킷·키 규칙의 최종 소유는 클라우드 영역(`contracts/storage/s3-keys.md`)이다(`results/{analysisId}/{name}.json` 부속 파일 행).
+S3 버킷·키 규칙의 최종 소유는 클라우드 영역(`contracts/storage/s3-keys.md` 0.3.0)이다(`results/{analysisId}/pose.json` 정식 키 행, 쓰기 순서 pose → detail → result).
 처리 과정의 근거는 [`ai/docs/pipeline.md`](../../ai/docs/pipeline.md)를 본다.
 
 백엔드가 알아야 하는 것은 **키 위치뿐**이다. 내용은 AI 영역 내부에서만 해석한다. baseline으로 쓸 분석을 고를 때는 백엔드 DB의 분석 메타데이터(`cameraView`, `clubType`)가 같은 것을 권장한다(촬영 각도가 다르면 비교를 건너뛴다).
@@ -102,17 +102,17 @@ MediaPipe Pose Landmarker의 33개 랜드마크 중 13개만 사용한다. 파�
 
 | 필드 | 타입 | 필수 | 설명 |
 |---|---|---|---|
-| `schemaVersion` | string | O | 이 포맷의 버전. 현재 `"0.3.0"` |
+| `schemaVersion` | string | O | 이 포맷의 버전. 현재 `"0.3.1"`(0.3.x는 같은 형식, 0.2.0과도 필드 동일) |
 | `kind` | `USER` \| `REFERENCE` | O | 분석 Lambda는 항상 `USER`. `REFERENCE`는 보류(재도입 대비) |
-| `proGolferId` | UUID | REFERENCE일 때 O | |
-| `referenceSwingId` | UUID | REFERENCE일 때 O | |
+| `proGolferId` | UUID | REFERENCE일 때 O | (보류 004) |
+| `referenceSwingId` | UUID | REFERENCE일 때 O | (보류 004) |
 | `analysisId` | UUID | USER일 때 O | |
 | `cameraView` | `FACE_ON` \| `DOWN_THE_LINE` | O | 요청 값. baseline으로 쓸 때 현재 요청과 다르면 비교를 건너뜀(`BASELINE_VIEW_MISMATCH` 경고) |
 | `clubType` | `DRIVER` \| `IRON` \| `WEDGE` | O | |
 | `handedness` | `RIGHT` \| `LEFT` | O | 골퍼 손잡이. 요청에 값이 없으면 `RIGHT`. baseline과 다르면 좌우 반전해 비교 |
 | `createdAt` | ISO-8601 UTC | O | |
 | `source` | object | X | 기준 시퀀스의 원본 영상 출처 메모 (`description`, `url`). 사람이 읽는 메모용 |
-| `sourceVideo` | object | X | (0.2.0 추가, REFERENCE 전용) 같은 폴더에 업로드한 기준 영상: `key`(`references/{proGolferId}/{referenceSwingId}/source.{ext}`), `contentType`(`video/mp4` \| `video/quicktime`). 영상을 올리지 않았으면 생략. 영상 사용 권리는 PM이 확인한다 |
+| `sourceVideo` | object | X | (0.2.0 추가, REFERENCE 전용 — 보류 004) 같은 폴더에 업로드한 기준 영상: `key`(`references/{proGolferId}/{referenceSwingId}/source.{ext}`), `contentType`(`video/mp4` \| `video/quicktime`). 영상을 올리지 않았으면 생략. 영상 사용 권리는 PM이 확인한다 |
 | `extractor` | object | O | `pipelineVersion`, `mediapipeVersion`, `model`(`pose_landmarker_full` 등). 현재와 baseline의 `model`이 다르면 경고(`BASELINE_MODEL_MISMATCH`) |
 | `video` | object | O | `width`, `height`(회전 적용 후 px), `sourceFps`, `fps`, `frameStride`, `frameCount`, `durationSec`(**초, 소수** — 결정 003 D5. 백엔드가 ms가 필요하면 `round(durationSec·1000)`으로 변환) |
 | `joints` | string[13] | O | 1절의 이름 순서 그대로(자기 기술용·검증용) |
@@ -137,11 +137,11 @@ MediaPipe Pose Landmarker의 33개 랜드마크 중 13개만 사용한다. 파�
 
 ```json
 {
-  "schemaVersion": "0.3.0",
+  "schemaVersion": "0.3.1",
   "kind": "USER",
   "analysisId": "5b2e7c1a-9d3f-4f6e-8a1b-2c4d6e8f0a12",
   "cameraView": "FACE_ON",
-  "clubType": "DRIVER",
+  "clubType": "IRON",
   "handedness": "RIGHT",
   "createdAt": "2026-12-24T05:43:38Z",
   "extractor": {
@@ -242,3 +242,4 @@ MediaPipe Pose Landmarker의 33개 랜드마크 중 13개만 사용한다. 파�
 | 0.1.0 | 2026-12-01 | 초안 |
 | 0.2.0 | 2026-12-21 | 결정 003 반영: 기준 영상 키 `source.{ext}` 명시와 선택 필드 `sourceVideo` 추가, 사용자 시퀀스 키를 `output.prefix` 기준으로 변경, `durationSec`(초) 유지 명시, 기준 시퀀스 등록 배치 출력 형식(9절) 추가 |
 | 0.3.0 | 2026-12-24 | 결정 004 반영: 사용자 `pose.json`(`results/{analysisId}/pose.json`)을 **성공 시 항상 저장**(저장 순서 pose → detail → result)하고 이전 분석의 이 파일을 baseline으로 사용. 프로 기준 시퀀스(`references/`, `kind: REFERENCE`, 9절 배치)는 보류로 표시. baseline 형식·버전 불일치는 실패가 아닌 경고(`BASELINE_INVALID`), 기준 캐시 제거, 예시를 사용자 시퀀스로 교체. 필드 형식 변경 없음 |
+| 0.3.1 | 2026-12-24 | **정합성 조정**(오케스트레이터): 백엔드 baseline 허용 조건(결과 `schemaVersion` 0.3.0 이상 + `HeadObject`)과 422/경고 두 층 동작 반영, S3 키 근거를 `s3-keys.md` 0.3.0의 `pose.json` 정식 키 행으로. 형식 변경 없음. 예시를 결과 예시(`analysis-result.example.json`, 같은 analysisId)와 맞춰 `clubType` IRON으로 |

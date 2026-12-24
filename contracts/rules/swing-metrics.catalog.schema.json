@@ -1,0 +1,340 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://golf-swing-form/contracts/rules/swing-metrics.catalog.schema.json",
+  "$comment": "status: draft | owner: ai | version: 0.1.1 | 진단 지표 카탈로그(swing-metrics.catalog.json)의 형식. 사람용 설명본은 swing-metrics.md, 판정 결과 형식은 contracts/messages/analysis-result.schema.json $defs/check. 소비자: 백엔드 GET /api/v1/metrics(파일 그대로 응답, catalogVersion·metrics[].metricId 유일성만 검사), AI Lambda(규칙 표, 선택). 버전은 swing-metrics.md version과 같이 움직인다 | 변경 이력: 0.1.1(2026-12-24) 신규(정합성 조정, 백엔드 요청 004-A1).",
+  "title": "SwingMetricCatalog",
+  "description": "진단 지표 카탈로그. 설명용 문자열(calculation, rangeBasis, confidenceNote, limitations2d, sources[].citation 등)은 swing-metrics.md 원문이라 마크다운 인라인 표기(`code`, **굵게**)를 포함할 수 있다. feedback 문구는 결과 checks[].feedback에 그대로 쓰이는 평문이다.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "catalogVersion",
+    "rulesDoc",
+    "notice",
+    "clubRangeFallback",
+    "metrics",
+    "sources"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "$comment": {
+      "type": "string"
+    },
+    "catalogVersion": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+$",
+      "description": "= swing-metrics.md version = 결과 pipeline.rulesVersion. major.minor가 같으면 판정 규칙·범위가 같다"
+    },
+    "rulesDoc": {
+      "type": "string",
+      "const": "contracts/rules/swing-metrics.md"
+    },
+    "notice": {
+      "type": "string",
+      "minLength": 1,
+      "description": "결과 화면 공통 안내 문구(범위는 정답이 아님)"
+    },
+    "clubRangeFallback": {
+      "type": "object",
+      "description": "전용 범위가 없는 클럽이 어느 범위를 쓰는지. WEDGE → IRON(swing-metrics.md 2.2)",
+      "additionalProperties": {
+        "$ref": "#/$defs/clubBasis"
+      }
+    },
+    "metrics": {
+      "type": "array",
+      "minItems": 1,
+      "description": "swing-metrics.md 3절 표 순서. metricId는 유일",
+      "items": {
+        "$ref": "#/$defs/metric"
+      }
+    },
+    "sources": {
+      "type": "array",
+      "minItems": 1,
+      "description": "swing-metrics.md 부록 B. metrics[].sourceIds가 가리킨다",
+      "items": {
+        "$ref": "#/$defs/source"
+      }
+    }
+  },
+  "$defs": {
+    "cameraView": {
+      "type": "string",
+      "enum": [
+        "FACE_ON",
+        "DOWN_THE_LINE"
+      ]
+    },
+    "keyframeEvent": {
+      "type": "string",
+      "enum": [
+        "ADDRESS",
+        "TOP",
+        "IMPACT",
+        "FINISH"
+      ]
+    },
+    "clubBasis": {
+      "type": "string",
+      "enum": [
+        "DRIVER",
+        "IRON",
+        "ALL"
+      ]
+    },
+    "interval": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "min",
+        "max"
+      ],
+      "properties": {
+        "min": {
+          "type": "number"
+        },
+        "max": {
+          "type": "number"
+        }
+      }
+    },
+    "bands": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "good",
+        "caution"
+      ],
+      "properties": {
+        "good": {
+          "$ref": "#/$defs/interval"
+        },
+        "caution": {
+          "$ref": "#/$defs/interval",
+          "description": "good을 포함하는 더 넓은 구간. 밖이면 NEEDS_WORK"
+        }
+      }
+    },
+    "metric": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "metricId",
+        "label",
+        "cameraViews",
+        "timing",
+        "unit",
+        "calculation",
+        "range",
+        "rangeUsage",
+        "confidence",
+        "infoOnly",
+        "evidenceLevel",
+        "rangeBasis",
+        "confidenceNote",
+        "limitations2d",
+        "feedback",
+        "sourceIds"
+      ],
+      "properties": {
+        "metricId": {
+          "type": "string",
+          "pattern": "^[A-Z][A-Z0-9_]{0,63}$",
+          "description": "결과 checks[].metricId와 같은 값(analysis-result.schema.json $defs/metricId)"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "description": "한국어 지표 이름(결과 checks[].label과 같음)"
+        },
+        "cameraViews": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 2,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/cameraView"
+          },
+          "description": "이 지표를 측정·판정하는 촬영 각도"
+        },
+        "timing": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "event"
+          ],
+          "description": "결과 checks[].timing과 같은 구조",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "AT_EVENT",
+                "CHANGE",
+                "INTERVAL"
+              ]
+            },
+            "event": {
+              "$ref": "#/$defs/keyframeEvent"
+            },
+            "baseEvent": {
+              "$ref": "#/$defs/keyframeEvent"
+            }
+          }
+        },
+        "unit": {
+          "type": "string",
+          "enum": [
+            "DEGREE",
+            "TORSO_LENGTH",
+            "RATIO"
+          ]
+        },
+        "seriesId": {
+          "type": "string",
+          "description": "(선택) 원천 시계열 id(ai/docs/pipeline.md 6절). TEMPO_RATIO는 없음"
+        },
+        "calculation": {
+          "type": "string",
+          "minLength": 1,
+          "description": "측정 방법(부호 정의 포함)"
+        },
+        "range": {
+          "description": "클럽별 판정 경계. 키 = clubBasis(DRIVER·IRON 또는 ALL). 범위를 정의하지 않은 지표는 null",
+          "oneOf": [
+            {
+              "type": "object",
+              "minProperties": 1,
+              "additionalProperties": false,
+              "properties": {
+                "DRIVER": {
+                  "$ref": "#/$defs/bands"
+                },
+                "IRON": {
+                  "$ref": "#/$defs/bands"
+                },
+                "ALL": {
+                  "$ref": "#/$defs/bands"
+                }
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "rangeUsage": {
+          "type": "string",
+          "enum": [
+            "VERDICT",
+            "REFERENCE_ONLY",
+            "NONE"
+          ],
+          "description": "VERDICT: 판정 경계 / REFERENCE_ONLY: 참고 범위(판정하지 않음) / NONE: range = null"
+        },
+        "confidence": {
+          "type": "string",
+          "enum": [
+            "HIGH",
+            "MEDIUM",
+            "LOW"
+          ],
+          "description": "기본 측정 신뢰도(swing-metrics.md 3절). 결과의 confidence는 여기에 2.3 조정을 적용한 값"
+        },
+        "infoOnly": {
+          "type": "boolean",
+          "description": "true면 기본 신뢰도 LOW라 항상 INFO(판정하지 않음)"
+        },
+        "evidenceLevel": {
+          "type": "string",
+          "enum": [
+            "A",
+            "B",
+            "C"
+          ],
+          "description": "C는 NEEDS_WORK를 내지 않는다"
+        },
+        "rangeBasis": {
+          "type": "string",
+          "description": "범위 근거 설명"
+        },
+        "confidenceNote": {
+          "type": "string",
+          "description": "신뢰도 근거"
+        },
+        "limitations2d": {
+          "type": "string",
+          "description": "2D 단일 카메라 한계"
+        },
+        "feedback": {
+          "type": "object",
+          "additionalProperties": false,
+          "minProperties": 1,
+          "description": "피드백 템플릿. 결과 checks[].deviation(BELOW/ABOVE/null→GOOD)으로 고른다. range가 없는 지표는 NO_RANGE",
+          "properties": {
+            "BELOW": {
+              "type": "string",
+              "minLength": 1
+            },
+            "ABOVE": {
+              "type": "string",
+              "minLength": 1
+            },
+            "GOOD": {
+              "type": "string",
+              "minLength": 1
+            },
+            "NO_RANGE": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "sourceIds": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Z0-9-]+$"
+          }
+        }
+      }
+    },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sourceId",
+        "citation",
+        "url",
+        "type",
+        "usage"
+      ],
+      "properties": {
+        "sourceId": {
+          "type": "string",
+          "pattern": "^[A-Z0-9-]+$"
+        },
+        "citation": {
+          "type": "string",
+          "description": "서지 정보(swing-metrics.md 부록 B 원문)"
+        },
+        "url": {
+          "type": "string",
+          "format": "uri"
+        },
+        "type": {
+          "type": "string",
+          "description": "자료 종류"
+        },
+        "usage": {
+          "type": "string",
+          "description": "이 카탈로그에서 쓴 내용"
+        }
+      }
+    }
+  }
+}

@@ -1,7 +1,7 @@
 ```
 status: draft
 owner: ai
-version: 0.1.0
+version: 0.1.1
 ```
 
 # 스윙 진단 지표 카탈로그 (규칙 기반 진단)
@@ -9,7 +9,8 @@ version: 0.1.0
 결정 [004](../../docs/decisions/004-rule-based-diagnosis.md)(규칙 기반 스윙 진단)의 계약 문서다. 사용자 스윙에서 측정한 값을 **지표별 일반 범위**와 비교해 판정·피드백을 만드는 규칙을 정의한다.
 
 - 이 문서가 정하는 것: 지표 목록(`metricId`), 측정 방법, 일반 범위(판정 경계), 측정 신뢰도, 근거 강도, 판정 규칙, 피드백 문구, 출처.
-- 결과 형식은 [`analysis-result.schema.json`](../messages/analysis-result.schema.json) 0.3.0의 `checks[]`가 이 문서를 따른다(`pipeline.rulesVersion` = 이 문서의 version).
+- **기계용 원본은 [`swing-metrics.catalog.json`](swing-metrics.catalog.json)**(형식: [`swing-metrics.catalog.schema.json`](swing-metrics.catalog.schema.json))이다. 이 문서는 사람이 읽는 설명본이며, 두 파일의 지표 목록·뷰·시점·단위·범위·신뢰도·근거 강도·피드백 문구·출처는 같아야 한다(교차 점검 스크립트로 확인). 값을 바꿀 때는 JSON과 이 문서를 같은 PR에서 함께 고치고 버전을 맞춘다(`catalogVersion` = 이 문서의 version = 결과 `pipeline.rulesVersion`). 백엔드 `GET /api/v1/metrics`는 JSON을 그대로 응답한다.
+- 결과 형식은 [`analysis-result.schema.json`](../messages/analysis-result.schema.json) 0.3.x의 `checks[]`가 이 문서를 따른다(`pipeline.rulesVersion` = 이 문서의 version).
 - 포즈 좌표·관절 정의는 [`contracts/pose/pose-sequence.md`](../pose/pose-sequence.md), 시계열 지표(`seriesId`) 계산은 [`ai/docs/pipeline.md`](../../ai/docs/pipeline.md) 6절.
 - **범위는 "정답"이 아니라 "투어·숙련 골퍼에서 흔히 관찰되는 범위"다.** 체형·클럽·스타일에 따라 범위 밖이어도 좋은 스윙일 수 있다(004 D1). 결과 화면에 이 점을 표시한다.
 
@@ -101,7 +102,7 @@ overallScore = round(100 × Σ(w·s) / Σw)        대상이 4개 미만이면 n
 - 촬영 각도마다 지표 세트가 달라 **FACE_ON 점수와 DOWN_THE_LINE 점수는 비교할 수 없다.**
 - 같은 스윙도 이벤트·랜드마크 오차로 판정이 경계에서 바뀌면 점수가 수 점~십여 점 움직인다(측정 노이즈 바닥 미측정, 8절).
 - 범위 안 = 좋은 스윙이 아니다. 몇 개 지표의 통과율일 뿐이며 볼 결과(거리·방향)와의 관계는 검증하지 않았다.
-- 버전(`rulesVersion`)이 다르면 점수를 비교하지 않는다.
+- 버전(`rulesVersion`)의 major.minor가 다르면 판정·점수를 비교하지 않는다. patch만 다르면(예: 0.1.0 ↔ 0.1.1) 판정 규칙·범위·문구는 같고 문서·형식만 바뀐 것이다.
 
 ---
 
@@ -412,3 +413,4 @@ INFO 지표에 `range`가 없으면 `deviation` = null이고 피드백은 위 "A
 | 버전 | 날짜 | 내용 |
 |---|---|---|
 | 0.1.0 | 2026-12-24 | 신규(결정 004). 지표 13개(FACE_ON 판정 8·참고 1, DOWN_THE_LINE 판정 5·참고 1, 공통 2 포함), 판정·근거 강도·종합 점수 규칙, 피드백 문구, 실측 판정 예시, 출처 16건 |
+| 0.1.1 | 2026-12-24 | **정합성 조정**(오케스트레이터). 판정 규칙·범위·문구 변경 없음. 기계용 카탈로그 `swing-metrics.catalog.json`(+ 스키마 `swing-metrics.catalog.schema.json`)을 이 문서에서 생성하고 "기계용 원본은 JSON" 관계를 머리말에 명시(백엔드 요청 004-A1). `rulesVersion` 비교 기준을 major.minor로 명시(2.5) |

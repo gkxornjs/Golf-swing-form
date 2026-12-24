@@ -1,7 +1,7 @@
 ```
 status: draft
 owner: cloud
-version: 0.2.1
+version: 0.3.0
 ```
 
 # 인프라 구성도·권한·환경변수
@@ -9,7 +9,7 @@ version: 0.2.1
 이 문서는 AWS에 무엇을 어떻게 만드는지, 각 컴포넌트가 어떤 권한과 환경변수를 받는지 정한다. 백엔드·AI 코드는 여기 적힌 환경변수 이름과 권한만 가정한다.
 
 - 환경: `prod` 하나 (1인용, 스테이징 없음). 리소스 이름 접두사: `golf`. 모든 리소스에 태그 `Project=golf-swing-form` (Terraform `default_tags`)
-- 전제 결정: [001 결과 반영 방식](../../docs/decisions/001-analysis-result-delivery.md) **accepted**, [002 인프라 선택](../../docs/decisions/002-infra-choices.md) proposed, [003 1단계 PM 결정](../../docs/decisions/003-phase1-pm-decisions.md) accepted
+- 전제 결정: [001 결과 반영 방식](../../docs/decisions/001-analysis-result-delivery.md) **accepted**, [002 인프라 선택](../../docs/decisions/002-infra-choices.md) proposed, [003 1단계 PM 결정](../../docs/decisions/003-phase1-pm-decisions.md) accepted, [004 규칙 기반 진단 전환](../../docs/decisions/004-rule-based-diagnosis.md) accepted(프로 비교·`references/` 보류, 선택적 이전 내 스윙 비교 = `results/*/pose.json` 읽기)
 - S3 키 규칙: [contracts/storage/s3-keys.md](../storage/s3-keys.md)
 - 비용·크레딧·teardown: [infra/docs/free-tier-budget.md](../../infra/docs/free-tier-budget.md)
 
@@ -51,7 +51,7 @@ flowchart LR
     end
 
     s3web[("S3 golf-web")]
-    s3media[("S3 golf-media<br/>uploads/ references/ results/")]
+    s3media[("S3 golf-media<br/>uploads/ results/<br/>(references/ 보류)")]
     sqsreq["SQS golf-analysis-request"]
     dlqreq["SQS golf-analysis-request-dlq"]
     sqsres["SQS golf-analysis-result-events"]
@@ -65,11 +65,11 @@ flowchart LR
     user --> cf_api --> ec2
     user -- "presigned PUT/GET" --> s3media
     ec2 --> rds
-    ec2 -- "presign 발급 / HeadObject / 결과 읽기" --> s3media
+    ec2 -- "presign 발급 / HeadObject(영상·baseline pose) / 결과 읽기" --> s3media
     ec2 -- "SendMessage" --> sqsreq
     sqsreq -- "이벤트 소스 매핑<br/>batch 1, 최대 동시성 2" --> lambda
     sqsreq -. "3회 수신 후" .-> dlqreq
-    lambda -- "영상·기준 읽기 / detail→result 또는 error 쓰기" --> s3media
+    lambda -- "영상·baseline pose 읽기 / pose→detail→result 또는 error 쓰기" --> s3media
     s3media -- "results/*/result.json, error.json<br/>ObjectCreated 이벤트" --> sqsres
     sqsres -. "5회 수신 후" .-> dlqres
     ec2 -- "롱 폴링" --> sqsres
@@ -83,7 +83,7 @@ flowchart LR
 1. 브라우저가 CloudFront에서 React 앱을 받는다. API는 같은 도메인의 `/api/v1/*`로 호출하고, CloudFront가 `X-Origin-Verify` 헤더를 붙여 EC2:8080으로 전달한다(같은 출처라 API에 CORS가 필요 없다).
 2. 브라우저가 백엔드에서 presigned PUT URL을 받아 `golf-media/uploads/...`에 영상을 직접 올린다(200 MiB 이하, mp4/quicktime).
 3. 분석 요청 API를 받은 백엔드가 `HeadObject`로 확인한 뒤 `golf-analysis-request`에 메시지를 발행하고 상태를 `PROCESSING`으로 둔다([003 D5](../../docs/decisions/003-phase1-pm-decisions.md): `PROCESSING` = 요청 발행됨).
-4. Lambda가 메시지를 받아 영상과 기준 시퀀스를 읽고, 성공이면 `detail.json` → `result.json`, 처리된 실패면 `error.json`을 `output.prefix`(`results/{analysisId}/`)에 쓴다.
+4. Lambda가 메시지를 받아 영상(과 요청에 `baseline`이 있으면 이전 분석의 `results/{baselineAnalysisId}/pose.json`)을 읽고, 규칙 기반 진단 후 성공이면 `pose.json` → `detail.json` → `result.json`, 처리된 실패면 `error.json`을 `output.prefix`(`results/{analysisId}/`)에 쓴다. 이벤트는 `result.json`·`error.json`에만 걸린다.
 5. S3 이벤트가 `golf-analysis-result-events`로 들어가고, 백엔드가 롱 폴링으로 받아 RDS에 멱등 반영한다.
 6. 프론트는 상태 조회 API를 폴링해 결과를 표시한다.
 
@@ -102,7 +102,7 @@ flowchart LR
 | RDS | `golf-db` | **PostgreSQL 16**(최신 마이너), `db.t4g.micro`, gp2 20GB, Single-AZ | 2.2절 |
 | SQS | `golf-analysis-request` (+`-dlq`) | 표준 큐, SSE-SQS | 분석 요청. 백엔드 → Lambda. 6.1절 |
 | SQS | `golf-analysis-result-events` (+`-dlq`) | 표준 큐, SSE-SQS | S3 결과 생성 이벤트. S3 → 백엔드. 6.2절 |
-| Lambda | `golf-analyzer` | 컨테이너 이미지, x86_64, VPC 밖, 3008MB / 300초 / `/tmp` 1024MB | 포즈 추출·DTW 비교. 6.3절 |
+| Lambda | `golf-analyzer` | 컨테이너 이미지, x86_64, VPC 밖, 3008MB / 300초 / `/tmp` 1024MB | 포즈 추출·규칙 기반 진단·(선택) 이전 스윙 DTW 비교. 6.3절 |
 | ECR | `golf-analyzer` | 프라이빗, 태그 불변, 푸시 시 스캔 끔 | **수명주기: 태그 있는 이미지 최근 2개만 보관, 태그 없는 이미지 1일 후 삭제** |
 | SSM Parameter Store | `/golf/prod/...` | Standard 등급, SecureString(`aws/ssm` 키) | 비밀값 |
 | CloudWatch Logs | `/aws/lambda/golf-analyzer` | 보존 14일 | 8절 |
@@ -206,19 +206,19 @@ function handler(event) {
 
 | 누가 | 무엇을 | 대상 |
 |---|---|---|
-| 브라우저 | presigned PUT/GET | `golf-media/uploads/*`, GET만 `golf-media/references/*/source.*`, `golf-media/results/*/detail.json` |
-| EC2 (백엔드) | presign 발급, HeadObject, 결과 읽기, 삭제 | `golf-media/uploads/*`, `golf-media/references/*`(읽기만), `golf-media/results/*` |
+| 브라우저 | presigned PUT/GET | `golf-media/uploads/*`, GET만 `golf-media/results/*/detail.json` |
+| EC2 (백엔드) | presign 발급, HeadObject(영상·baseline `pose.json`), 결과 읽기, 삭제 | `golf-media/uploads/*`, `golf-media/results/*` |
 | EC2 (백엔드) | 메시지 발행 | `golf-analysis-request` |
 | EC2 (백엔드) | 메시지 수신·삭제 | `golf-analysis-result-events` |
 | EC2 (백엔드) | 비밀값 읽기 | SSM `/golf/prod/backend/*` |
 | EC2 (배포 스크립트) | jar 다운로드 | `golf-artifacts/backend/*` |
 | Lambda | 메시지 수신·삭제 (이벤트 소스 매핑) | `golf-analysis-request` |
-| Lambda | 영상·기준 읽기 | `golf-media/uploads/*`, `golf-media/references/*` |
+| Lambda | 영상·baseline 포즈 읽기 | `golf-media/uploads/*`, `golf-media/results/*/pose.json` |
 | Lambda | 결과 쓰기 | `golf-media/results/*` |
 | S3 서비스 | 이벤트 발행 | `golf-analysis-result-events` (큐 정책) |
 | EventBridge Scheduler | EC2·RDS 정지 | `golf-api` 인스턴스, `golf-db` |
 | GitHub Actions | 이미지 푸시, Lambda 갱신, 웹 배포, jar 업로드, EC2 배포 명령 | 5.3절 |
-| PM (로컬) | 기준 시퀀스·영상 업로드, 개발 모드 시작·정지 | `golf-media/references/*`, EC2·RDS |
+| PM (로컬) | 개발 모드 시작·정지 (프로 기준 시퀀스 업로드는 보류(004)) | EC2·RDS |
 
 ---
 
@@ -231,8 +231,7 @@ function handler(event) {
 | Sid | Action | Resource | 조건/비고 |
 |---|---|---|---|
 | `UploadsPresignAndHead` | `s3:PutObject`, `s3:GetObject` | `{media}/uploads/*` | presigned PUT/GET은 이 권한으로 실행된다. `HeadObject`는 `s3:GetObject` 권한을 쓴다 |
-| `ReferencesRead` | `s3:GetObject` | `{media}/references/*` | 기준 영상 `source.{ext}` presigned GET 발급·`HeadObject` |
-| `ResultsRead` | `s3:GetObject` | `{media}/results/*` | `result.json`/`error.json` 읽기, `detail.json` presigned GET |
+| `ResultsRead` | `s3:GetObject` | `{media}/results/*` | `result.json`/`error.json` 읽기, `detail.json` presigned GET, **baseline `pose.json` 존재 확인(`HeadObject`)**. `HeadObject`는 별도 Action이 없고 `s3:GetObject` 권한으로 허용되므로 추가 권한이 필요 없다 |
 | `UserDataDelete` | `s3:DeleteObject` | `{media}/uploads/*`, `{media}/results/*` | 사용자 영상·결과 삭제 기능 |
 | `MediaList` | `s3:ListBucket` | `{media}` | **조건 없음.** 없는 객체에 `HeadObject`가 403 대신 404를 받기 위함. `s3:prefix` 조건을 붙이면 `HeadObject` 평가 때 이 조건 키가 없어 다시 403이 날 수 있으므로 버킷 단위로 준다(4단계에서 실제 동작 확인) |
 | `SendAnalysisRequest` | `sqs:SendMessage`, `sqs:GetQueueUrl` | `golf-analysis-request` ARN | |
@@ -241,20 +240,22 @@ function handler(event) {
 | `ReadDeployArtifacts` | `s3:GetObject` | `arn:aws:s3:::golf-artifacts-{acct}/backend/*` | 배포 스크립트 |
 | (관리형 정책) | `AmazonSSMManagedInstanceCore` | — | Session Manager, Run Command |
 
-EC2는 `references/*`를 **읽기만** 한다. 기준 시퀀스 키는 DB 값을 SQS 메시지에 넣기만 한다.
+- 0.3.0: `ReferencesRead`(`{media}/references/*` GetObject)는 **보류(004)로 1차 IAM에서 제거**했다. 백엔드는 `references/`에 접근하지 않는다.
+- baseline 검증: 백엔드는 `results/{baselineAnalysisId}/pose.json`에 `HeadObject`를 보내 존재만 확인한다(`ResultsRead`). 없는 객체는 `MediaList` 덕분에 403이 아닌 404로 와서 `422 BASELINE_POSE_UNAVAILABLE`로 구분된다. 키 자체는 규칙(`results/{id}/pose.json`)으로 만들어 SQS 메시지 `baseline.key`에 넣는다.
 
 ### 5.2 Lambda 실행 역할 `golf-analyzer-role`
 
 | Sid | Action | Resource | 비고 |
 |---|---|---|---|
 | `ConsumeAnalysisRequest` | `sqs:ReceiveMessage`, `sqs:DeleteMessage`, `sqs:ChangeMessageVisibility`, `sqs:GetQueueAttributes` | `golf-analysis-request` ARN | 이벤트 소스 매핑이 사용 |
-| `ReadInputs` | `s3:GetObject` | `{media}/uploads/*`, `{media}/references/*` | |
-| `WriteResults` | `s3:PutObject` | `{media}/results/*` | `detail.json`, `result.json`, `error.json`, 선택 부속 파일 |
-| `MediaList` | `s3:ListBucket` | `{media}` | 조건 없음(5.1과 같은 이유) |
+| `ReadInputs` | `s3:GetObject` | `{media}/uploads/*` | 사용자 영상 |
+| `ReadBaselinePose` | `s3:GetObject` | `{media}/results/*/pose.json` | 0.3.0 추가. 요청에 `baseline`이 있을 때 이전 분석의 포즈 시퀀스 읽기(004 D4). `results/*`의 다른 파일은 읽지 않는다 |
+| `WriteResults` | `s3:PutObject` | `{media}/results/*` | `pose.json` → `detail.json` → `result.json`(성공), `error.json`(처리된 실패) |
+| `MediaList` | `s3:ListBucket` | `{media}` | 조건 없음(5.1과 같은 이유). 없는 baseline `pose.json`이 404로 와야 Lambda가 `BASELINE_NOT_FOUND`로 구분한다 |
 | `Logs` | `logs:CreateLogStream`, `logs:PutLogEvents` | `arn:aws:logs:{region}:{acct}:log-group:/aws/lambda/golf-analyzer:*` | 로그 그룹은 Terraform이 미리 만든다(보존 기간 지정). `logs:CreateLogGroup`은 주지 않는다 |
 
-- Lambda는 `results/*`를 **쓸 수만** 있고(`DeleteObject` 없음), `uploads/*`·`references/*`는 **읽을 수만** 있다.
-- Lambda는 메시지의 `video.bucket`, `reference.bucket`, `output.bucket`이 `S3_MEDIA_BUCKET`과 같은지, `output.prefix`가 `results/{analysisId}/`인지 검사한다([s3-keys.md 2절](../storage/s3-keys.md#분석-요청-메시지와의-관계-outputprefix)).
+- Lambda는 `results/*`에 **쓰기**만 하고(`DeleteObject` 없음), `results/` 아래에서 읽는 것은 **`results/*/pose.json`(baseline)뿐**이다. `uploads/*`는 **읽기만** 한다. `references/*` 권한은 보류(004)로 1차에서 뺐다.
+- Lambda는 메시지의 `video.bucket`, `baseline.bucket`(있을 때), `output.bucket`이 `S3_MEDIA_BUCKET`과 같은지, `output.prefix`가 `results/{analysisId}/`인지 검사한다([s3-keys.md 2절](../storage/s3-keys.md#분석-요청-메시지와의-관계-outputprefix)).
 - ECR 이미지 풀: ECR 리포지토리 정책에 `lambda.amazonaws.com`의 `ecr:BatchGetImage`, `ecr:GetDownloadUrlForLayer` 허용(조건 `aws:sourceArn` = 함수 ARN).
 
 ### 5.3 GitHub Actions 배포 역할 `golf-ci-deploy-role`
@@ -287,13 +288,23 @@ EC2는 `references/*`를 **읽기만** 한다. 기준 시퀀스 키는 DB 값을
 신뢰 정책: `scheduler.amazonaws.com`, 조건 `aws:SourceAccount` = `{acct}`. 시작(`StartInstances`, `StartDBInstance`)은 PM이 로컬에서 수동으로 한다.
 
 ### 5.5 PM 로컬 작업
-- AI 기준 시퀀스 배치는 PM 자격 증명으로 `references/*`에 업로드한다. 별도 역할을 만들지 않는다.
+- (보류 004) 프로 기준 시퀀스 배치(`references/*` 업로드)는 1차에서 하지 않는다. 재도입 시 PM 자격 증명으로 올리고 별도 역할은 만들지 않는다.
 - 장기 액세스 키를 만들지 말고 `aws login` 또는 IAM Identity Center(SSO)의 임시 자격 증명을 쓴다. 새 가입 방식 계정은 Identity Center가 자동으로 켜져 있다.
 
 ### 5.6 리소스 정책
 - `golf-analysis-result-events` 큐 정책: `s3.amazonaws.com`의 `sqs:SendMessage` 허용, 조건 `aws:SourceArn` = `{media}`, `aws:SourceAccount` = `{acct}`.
 - `golf-web` 버킷 정책: CloudFront 서비스 주체의 `s3:GetObject` 허용, 조건 `AWS:SourceArn` = 웹 배포 ARN.
 - 모든 버킷: `aws:SecureTransport = false` 거부.
+
+### 5.7 보류(004) — 프로 비교 재도입 시 되살릴 권한
+
+| 주체 | Sid | Action | Resource | 용도 |
+|---|---|---|---|---|
+| EC2 `golf-api-role` | `ReferencesRead` | `s3:GetObject` | `{media}/references/*` | 프로 영상 `source.{ext}` presigned GET·`HeadObject` |
+| Lambda `golf-analyzer-role` | `ReadInputs`에 추가 | `s3:GetObject` | `{media}/references/*` | 프로 기준 `pose.json` |
+| PM 로컬 | — | `s3:PutObject` | `{media}/references/*` | 기준 시퀀스 배치 업로드 |
+
+1차(0.3.0)에는 위 권한을 **만들지 않는다**(최소 권한, 백엔드 004-C4·AI CL-004-3). 재도입은 결정 004 D3를 바꾸는 PM 결정과 s3-keys.md 2·3·4절 변경을 함께 한다.
 
 ---
 
@@ -380,7 +391,7 @@ systemd 서비스가 `/etc/golf/backend.env`(권한 600, root 소유)를 `Enviro
 | `APP_ORIGIN_VERIFY_SECRET` | CloudFront가 붙이는 `X-Origin-Verify` 값 | `/golf/prod/backend/origin-verify-secret` | ✔ SecureString |
 | `APP_S3_BUCKET` | 미디어 버킷 이름 | `/golf/prod/backend/s3-media-bucket` | |
 | `APP_S3_PRESIGN_PUT_TTL` | 업로드 URL 만료 (`PT15M`) | — | |
-| `APP_S3_PRESIGN_VIDEO_GET_TTL` | 영상(내 영상·기준 영상) URL 만료 (`PT1H`) | — | |
+| `APP_S3_PRESIGN_VIDEO_GET_TTL` | 내 영상 URL 만료 (`PT1H`) | — | |
 | `APP_S3_PRESIGN_RESULT_GET_TTL` | `detail.json` URL 만료 (`PT10M`) | — | |
 | `APP_UPLOAD_MAX_BYTES` | 업로드 최대 크기 (`209715200`) | — | |
 | `APP_SQS_ANALYSIS_REQUEST_QUEUE_URL` | 분석 요청 큐 URL | `/golf/prod/backend/sqs-analysis-request-url` | |
@@ -485,3 +496,4 @@ OIDC를 쓰므로 GitHub Secrets에 AWS 키를 저장하지 않는다.
 | 0.1.0 | 2026-12-01 | 초안 |
 | 0.2.0 | 2026-12-21 | 003 PM 결정 반영. 0절 계정 유형·리전 추가(새 가입 방식은 시드니 고정), 리전을 변수화(D4). CloudFront `/api/*` 설정과 `X-Origin-Verify` 생성·전달·교체 절차 명시(D5). ECR 수명주기 최근 2개(D5). Lambda 시작값 3008MB/300초/`/tmp` 1024MB 유지, 15초=450프레임으로 정정, `MAX_RECEIVE_COUNT` 추가, `MAX_VIDEO_SECONDS` 20→15(D3·D5). 6.4 타임아웃 정합성 추가, 스위퍼 120분→`PT90M`(D1). 백엔드 환경변수를 `APP_` 이름으로 통일하고 `APP_API_KEY`·presign TTL 분리 추가. EC2 역할에 `references/*` 읽기 추가, `s3:ListBucket` prefix 조건 제거. RDS PostgreSQL 16, EC2 gp3 20→12GB, JVM 옵션 백엔드 제안값, EventBridge Scheduler 야간 정지·Scheduler 역할 추가. Budgets를 크레딧 소진 단계(25/50/75/90%) 중심으로 재구성 |
 | 0.2.1 | 2026-12-21 | **0.2.1 정합성 조정**(오케스트레이터). 스위퍼 `APP_ANALYSIS_TIMEOUT`을 `PT90M` → **`PT120M`**으로 통일하고 6.4 근거를 N × V 기준으로 재작성, 결과 우선순위 규칙(`result.json` 항상 우선) 문장 추가, 6.1에 스위퍼 연동 한 줄. SPA 라우팅을 배포 단위 사용자 지정 오류 응답(403/404 → `/index.html`)에서 기본 동작 전용 CloudFront Function `golf-spa-rewrite`(viewer request)로 교체(함수 코드 포함), 10절에 미사용 명시. `X-API-Key` 전달 확인 대상을 GET·POST로 |
+| 0.3.0 | 2026-12-24 | **결정 004 반영**(오케스트레이터 대리, 백엔드 004-C1·C3·C4, AI CL-004-1·3·4). Lambda에 `ReadBaselinePose`(`s3:GetObject` on `{media}/results/*/pose.json`) 추가, `ReadInputs`에서 `references/*` 제거, Lambda 읽기 범위 문구와 메시지 검사(`reference.bucket` → `baseline.bucket`) 갱신. EC2 `ReferencesRead` 제거, `ResultsRead`가 baseline `pose.json` `HeadObject`를 포함함을 명시(`HeadObject`는 `s3:GetObject`로 충분, 404 구분은 `MediaList`). 브라우저 `references/*/source.*` presigned GET 제거, PM `references/` 업로드 보류. 보류 권한 목록 5.7 신설. 구성도·요청 흐름에 `pose.json` → `detail.json` → `result.json` 쓰기 순서와 baseline 읽기 반영, Lambda 설명을 규칙 기반 진단으로. `APP_S3_PRESIGN_VIDEO_GET_TTL` 설명에서 기준 영상 제거. 결과 큐 이벤트(`result.json`·`error.json`)는 변경 없음 |
