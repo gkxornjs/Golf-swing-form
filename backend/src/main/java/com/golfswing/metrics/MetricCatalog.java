@@ -9,6 +9,7 @@ import java.util.HexFormat;
 import java.util.LinkedHashSet;
 import java.util.Set;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.stereotype.Component;
 
@@ -30,6 +31,7 @@ public class MetricCatalog {
     private final String catalogVersion;
     private final Set<String> metricIds;
 
+    @Autowired
     public MetricCatalog(ObjectMapper mapper) {
         this(mapper, RESOURCE);
     }
