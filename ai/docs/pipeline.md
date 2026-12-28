@@ -1,8 +1,8 @@
-# AI 분석 파이프라인 설계 (v0.3.1, 결정 004 반영)
+# AI 분석 파이프라인 설계 (v0.4, 결정 004·005 반영)
 
 사용자 스윙 영상 1개를 받아 포즈를 추출하고, 스윙 구간을 나눈 뒤 **지표별 일반 범위 규칙으로 진단(판정·피드백)** 한 결과 JSON을 만드는 과정이다. 요청에 이전 분석(baseline)이 있으면 그 포즈 시퀀스와 DTW로 정렬해 **이전 내 스윙과의 차이**를 덤으로 계산한다.
 관련 계약: [`contracts/rules/swing-metrics.catalog.json`](../../contracts/rules/swing-metrics.catalog.json)(진단 규칙 기계용 원본, 설명본 [`swing-metrics.md`](../../contracts/rules/swing-metrics.md)), [`contracts/pose/pose-sequence.md`](../../contracts/pose/pose-sequence.md), [`contracts/messages/analysis-result.schema.json`](../../contracts/messages/analysis-result.schema.json)(성공), [`contracts/messages/analysis-error.schema.json`](../../contracts/messages/analysis-error.schema.json)(실패), 입력은 백엔드 소유 [`contracts/messages/analysis-request.schema.json`](../../contracts/messages/analysis-request.schema.json)
-기준 결정: [`docs/decisions/003-phase1-pm-decisions.md`](../../docs/decisions/003-phase1-pm-decisions.md) (D1 결과 반영 A, D2 `error.json` 분리, D3 15초·200MiB, D5 기타), [`docs/decisions/004-rule-based-diagnosis.md`](../../docs/decisions/004-rule-based-diagnosis.md) (D1 규칙 기반 진단, D2 뷰별 지표, D3 래그·프로 비교 보류, D4 이전 스윙 비교 선택)
+기준 결정: [`docs/decisions/003-phase1-pm-decisions.md`](../../docs/decisions/003-phase1-pm-decisions.md) (D1 결과 반영 A, D2 `error.json` 분리, D3 15초·200MiB, D5 기타), [`docs/decisions/004-rule-based-diagnosis.md`](../../docs/decisions/004-rule-based-diagnosis.md) (D1 규칙 기반 진단, D2 뷰별 지표, D3 래그·프로 비교 보류, D4 이전 스윙 비교 선택), [`docs/decisions/005-display-and-scoring.md`](../../docs/decisions/005-display-and-scoring.md) (D1 한글 표시 문구, D2 종합·구간별 점수)
 
 ## 0. 전제와 한계 (먼저 읽을 것)
 
@@ -25,7 +25,8 @@ SQS 메시지 수신 (analysisId, video{bucket,key}, output{bucket,prefix}, came
   ├─ (5) 정규화 (골반 중심 원점, 몸통 길이 스케일, y축 위쪽)
   ├─ (6) 스윙 구간 분할 (ADDRESS / TAKEAWAY_END / TOP / IMPACT / FINISH 이벤트)
   ├─ (7) 특징 추출: 시계열 지표(seriesId, 6절) + 템포
-  ├─ (8) ★ 규칙 평가: swing-metrics.md 규칙으로 checks[] 판정·피드백, summary(판정 개수·상위 개선 포인트·점수) (6.1절)
+  ├─ (8) ★ 규칙 평가: swing-metrics.md 규칙으로 checks[] 판정·피드백 (6.1절)
+  ├─ (8') ★ 점수: 규칙 점수·감점 → 구간 점수(7개) → 종합 점수, 상위 개선 포인트 (6.2절)
   ├─ (9) [baseline 있을 때만] baseline pose.json 로드 → 구간별 DTW 정렬 → 차이 계산 → baselineComparison (7·8절)
   │       baseline 실패(없음·형식 불일치·촬영 각도 다름)는 비교만 건너뛰고 경고 BASELINE_*
   └─ (10) 성공: {prefix}pose.json → {prefix}detail.json → {prefix}result.json 순서로 저장
@@ -44,7 +45,7 @@ SQS 메시지 수신 (analysisId, video{bucket,key}, output{bucket,prefix}, came
 | 검사 | 실패 시 |
 |---|---|
 | 본문이 JSON이 아니거나 `analysisId`·`output`을 읽을 수 없음, `output.bucket ≠ S3_MEDIA_BUCKET`, `output.prefix ≠ results/{analysisId}/` | 결과를 쓸 위치를 믿을 수 없으므로 **아무것도 쓰지 않고 예외** → SQS 재시도 후 DLQ(알람) → 백엔드 스위퍼가 FAILED |
-| 요청 `schemaVersion` 불일치(1.0 이후는 major 비교, 0.x 동안은 major.minor 비교 — 0.3 Lambda는 `0.3.x`만 처리. 0.2→0.3에서 `reference` 필수가 선택 `baseline`으로 바뀌었기 때문), 필수 필드 누락(`handedness` 제외 — 0절)·형식 위반, `video.bucket`/`baseline.bucket ≠ S3_MEDIA_BUCKET`, `video.key`가 `uploads/`로 시작하지 않음, `baseline.key`가 `results/{uuid}/pose.json` 형식이 아니거나 그 uuid ≠ `baseline.analysisId`, `baseline.analysisId` = 요청 `analysisId` | `error.json` `INVALID_REQUEST` |
+| 요청 `schemaVersion` 불일치(1.0 이후는 major 비교, 0.x 동안은 major.minor 비교 — 0.3·0.4 Lambda는 요청 `0.3.x`만 처리. 0.2→0.3에서 `reference` 필수가 선택 `baseline`으로 바뀌었기 때문. 0.4 Lambda도 요청 형식은 그대로이고 결과만 0.4.0), 필수 필드 누락(`handedness` 제외 — 0절)·형식 위반, `video.bucket`/`baseline.bucket ≠ S3_MEDIA_BUCKET`, `video.key`가 `uploads/`로 시작하지 않음, `baseline.key`가 `results/{uuid}/pose.json` 형식이 아니거나 그 uuid ≠ `baseline.analysisId`, `baseline.analysisId` = 요청 `analysisId` | `error.json` `INVALID_REQUEST` |
 | `HeadObject(video)` 404 | `VIDEO_NOT_FOUND` |
 | `ContentLength > MAX_VIDEO_BYTES`(209,715,200 = 200MiB) — 다운로드하지 않음 | `VIDEO_UNSUPPORTED` (`detail.sizeBytes`) |
 | (baseline 있을 때) baseline `pose.json` 404·403 / 형식·major 불일치 / `cameraView` 다름 | **실패 아님.** 진단은 계속하고 비교만 건너뜀 → `result.json` 경고 `BASELINE_NOT_FOUND` / `BASELINE_INVALID` / `BASELINE_VIEW_MISMATCH`, `baselineComparison` 없음 |
@@ -179,13 +180,26 @@ MediaPipe의 left/right는 **사람 기준(해부학적)** 좌우다.
 입력: 시계열(6절), 이벤트(5절), 템포, 경고, `cameraView`, `clubType`, 손잡이. 출력: `result.json`의 `checks[]`, `summary`, `pipeline.rulesVersion`. 규칙의 기계용 원본은 [`contracts/rules/swing-metrics.catalog.json`](../../contracts/rules/swing-metrics.catalog.json)(설명본 `swing-metrics.md`)이고, 코드는 이 JSON을 이미지에 넣어 읽는 것을 권장한다(`rulesVersion` = `catalogVersion`). `checks[]`에는 지표마다 항목 하나만 넣는다(`metricId`는 결과 안에서 유일 — 백엔드 추이 API가 이 값으로 항목을 고른다).
 
 1. `cameraView`로 지표 세트를 고른다(`swing-metrics.md` 3절). `WEDGE`는 `IRON` 범위.
-2. 지표별 값 계산: 이벤트 시점 값(±1프레임 평균), 변화량(event − baseEvent), 또는 시간 비(템포). 필요한 관절이 null이면 `UNAVAILABLE`.
+2. 지표별 값 계산: 이벤트 시점 값(±1프레임 평균), 변화량(event − baseEvent), 또는 시간 비(템포). 필요한 관절이 null이면 `UNAVAILABLE`. 값은 단위별 정밀도(카탈로그 `scoring.valuePrecision`: DEGREE 1, TORSO_LENGTH 3, RATIO 2자리)로 **먼저 반올림**하고, 판정·점수는 반올림한 값으로 계산한다(결과만으로 재현 가능).
 3. 신뢰도 = 지표 기본값 → 경고·가시성으로 낮춤(`swing-metrics.md` 2.3). `LOW`면 `INFO`.
-4. 판정: GOOD / CAUTION / NEEDS_WORK, 근거 강도 C는 최대 CAUTION(`swing-metrics.md` 2.1). `deviation`으로 피드백 문구 선택.
-5. `summary`: 판정별 개수, 상위 개선 포인트(2.4), 종합 점수(2.5, 대상 4개 미만이면 null).
+4. 판정: GOOD / CAUTION / NEEDS_WORK, 근거 강도 C는 최대 CAUTION(`swing-metrics.md` 2.1). `deviation`으로 피드백 문구 선택. 한글 표시 문구 `verdictLabel` = 카탈로그 `verdictLabels[verdict]`, 구간 `phaseId` = 카탈로그 `metrics[].phaseId`를 함께 싣는다(결정 005 D1).
+5. 점수와 `summary`: 6.2절.
 6. (선택) `detail.checkOverlays`: 판정 지표를 영상 위에 그릴 기준선·측정점(예: 어드레스 골반 위치 수직선과 탑 골반 점).
 
 비용: 지표 10개 남짓의 산술이라 처리 시간 영향 없음(< 10 ms).
+
+### 6.2 점수 계산 (0.4 추가, 결정 005 D2)
+
+입력: 6.1의 `checks[]`(판정·`confidence`·`phaseId`), 카탈로그 `scoring`·`phases`. 출력: `checks[].score`·`deduction`·`weight`, `summary.overallScore`·`overallUnavailableReason`·`overallUnavailableMessage`·`phaseScores[]`·`topImprovements`·`verdictCounts`. 공식의 정본은 [`swing-metrics.md`](../../contracts/rules/swing-metrics.md) 2.5(상수는 카탈로그 `scoring`) — 코드는 상수를 하드코딩하지 않고 카탈로그에서 읽는다.
+
+1. **규칙 점수**(GOOD·CAUTION·NEEDS_WORK만): 이탈도 `d` = GOOD 경계 밖 거리 / 같은 쪽 CAUTION 띠 폭 → `s` = 100(d = 0), 100 − 40·d(0 < d ≤ 1), max(0, 60 − 60·(d − 1))(d > 1), 근거 C는 max(s, 60) → 정수 반올림(0.5 올림) → CAUTION은 최대 99, NEEDS_WORK는 최대 59. `deduction` = 100 − s. INFO·UNAVAILABLE은 `score`·`deduction`·`weight` = null.
+2. **규칙 가중치** `w` = 신뢰도(2.3 조정 후 `confidence`: HIGH 1.0, MEDIUM 0.7) × 근거 강도(A 1.0, B 0.8, C 0.5), 소수 2자리.
+3. **구간 점수**: 카탈로그 `phases[]` 순서로 7개 모두 만든다. 구간 안 점수 대상 규칙의 `w` 가중 평균(정수 규칙 점수 사용) → 정수 반올림. 규칙별 `phaseDeduction` = w/Σw × deduction(소수 1자리), `deductions[]`는 그 내림차순. 점수 대상이 없으면 `score` = null과 사유: 카탈로그에 그 구간 지표 없음 `NOT_MEASURED`(문구 = `phases[].unmeasuredReason`) → 이 촬영 각도 지표 없음 `NO_METRIC_FOR_VIEW` → 모두 INFO `INFO_ONLY` → 그 밖 `UNAVAILABLE`(문구 = `scoring.phaseUnavailableReasons`).
+4. **종합 점수**: 점수 대상 규칙 < 4 → null(`TOO_FEW_SCORED_RULES`), 점수 있는 구간 가중치 합 < 50 → null(`LOW_PHASE_COVERAGE`), 아니면 점수 있는 구간의 `phases[].weight` 가중 평균(정수 구간 점수 사용, 재정규화) → 정수 반올림. `effectiveWeight` = weight/Σweight × 100(소수 1자리).
+5. **상위 개선 포인트**: CAUTION·NEEDS_WORK 중 감점 내림차순 → `w` 내림차순 → 카탈로그 순서, 최대 3개(`swing-metrics.md` 2.4).
+6. 실측 예(사용자 FACE_ON 아이언 영상): 임팩트 상체 기울기 2.6° → 39점(감점 61), 탑 골반 스웨이 −0.073 S → 82점(감점 18), 나머지 판정 지표 100점 → 구간 어드레스 100 · 백스윙 탑 95 · 임팩트 70 · 피니시 100 · 스윙 전체 100, 테이크어웨이·다운스윙 측정 불가 → 종합 89([`analysis-result.example.json`](../../contracts/messages/analysis-result.example.json)).
+
+비용: 산술 수십 번, 처리 시간 영향 없음.
 
 ## 7. DTW 정렬 (baseline이 있을 때만)
 
@@ -218,7 +232,7 @@ MediaPipe의 left/right는 **사람 기준(해부학적)** 좌우다.
 
 ## 9. 결과 생성과 저장 (결정 003 D1·D2)
 
-- 형식: 성공은 `contracts/messages/analysis-result.schema.json`(요약 `result.json` 약 5~10KB + 상세 `detail.json` 수십~수백 KB) + `pose.json`(`contracts/pose/pose-sequence.md`), 실패는 `contracts/messages/analysis-error.schema.json`(`error.json`, 1KB 미만).
+- 형식: 성공은 `contracts/messages/analysis-result.schema.json`(요약 `result.json` 약 8~15KB(0.4.0에서 구간 점수 추가) + 상세 `detail.json` 수십~수백 KB) + `pose.json`(`contracts/pose/pose-sequence.md`), 실패는 `contracts/messages/analysis-error.schema.json`(`error.json`, 1KB 미만).
 - 위치: 모든 키는 메시지의 `output.prefix`(= `results/{analysisId}/`) 아래다(1.1). 버킷은 `output.bucket`. 모든 PUT에 `ContentType: application/json`.
 - **저장 순서**
   - 성공: `pose.json` → `detail.json` → `result.json`(**항상 마지막**). `result.json` 생성이 S3 이벤트(`ObjectCreated`, suffix `result.json`) → 결과 큐 → 백엔드 COMPLETED 반영의 신호다. 백엔드가 이벤트를 받았을 때 `detail.json`은 이미 있다.
@@ -286,6 +300,8 @@ Lambda는 메모리에 비례해 CPU를 받는다(1,769MB ≈ 1 vCPU). MediaPipe
 5. FINISH 이벤트가 이르게 잡히는 문제(실측: 임팩트 0.2초 뒤 → 골반 위치 0.87, 0.5초 뒤에는 1.00). `FINISH_BALANCE` 판정 품질에 직접 영향 — "손 속도 10% 미만 0.2초 유지" 조건 보강 검토.
 6. 카메라 기울기 보정(어드레스 양 발목 선 기준) — 기울기 지표(`SHOULDER_TILT_ADDRESS`, `SPINE_TILT_IMPACT`, `SPINE_FORWARD_BEND_ADDRESS`)에 1:1로 더해지는 오차.
 7. 규칙 범위의 근거 B·C 지표를 실제 사용자 데이터로 보정(`swing-metrics.md` 8절).
+8. 점수 계수(CAUTION 40점·NEEDS_WORK 60점·바닥 d = 2)와 구간 가중치는 AI 설계값이다. 4번의 노이즈 바닥 측정 때 같은 스윙 반복 촬영의 종합·구간 점수 변동폭도 함께 재서 화면에 "±N점 오차 가능"을 표시할지 정한다.
+9. 테이크어웨이·다운스윙 구간 지표(`swing-metrics.md` 2.6 검토 표): 클럽 샤프트 검출 또는 60fps 이상 영상에서 다시 검토.
 
 ## 변경 이력
 
@@ -295,3 +311,4 @@ Lambda는 메모리에 비례해 CPU를 받는다(1,769MB ≈ 1 vCPU). MediaPipe
 | 0.2 | 2026-12-21 | 결정 003 반영: 입력 `output{bucket,prefix}` 기준 키 생성(1.1), 실패는 `error.json` 분리·저장 순서 명시(9절), 영상 상한 15초·200MiB(2절), 처리 상태 알림 미사용, Lambda 시작 설정 3008MB/300초//tmp 1024MB와 실측 후 조정(10절), ECR 1~2개 보관 전제·기준 영상 키 `source.{ext}`(11절·1절) |
 | 0.3 | 2026-12-24 | 결정 004 반영: 프로 기준 시퀀스 필수 조건 제거, 입력 `reference` → 선택 `baseline{analysisId,bucket,key}`(이전 분석의 `pose.json`), 규칙 평가 단계(6.1, `contracts/rules/swing-metrics.md`) 추가, DTW·차이 계산은 baseline이 있을 때만(7·8절), baseline 문제는 실패가 아닌 경고 `BASELINE_*`(1.1), `pose.json` 성공 시 필수·저장 순서 pose → detail → result(9절), 시계열 `HEAD_LIFT`·`PELVIS_STANCE_POSITION` 추가, 하이라이트 제거·유사도 점수 이름 변경, 열린 문제 5~7 추가 |
 | 0.3.1 | 2026-12-24 | **정합성 조정**(오케스트레이터): 규칙 원본을 기계용 `swing-metrics.catalog.json`으로(6.1), `checks[].metricId` 결과 안 유일 명시, baseline 두 층 동작(백엔드 422 사전 검증 + Lambda `BASELINE_*` 경고)과 백엔드의 0.3.0 이상 결과만 baseline 허용을 1.2에 명시, `handedness` 누락 시 `INVALID_REQUEST`가 아닌 RIGHT 가정(0절·1.1 표현 정리) |
+| 0.4 | 2026-12-28 | 결정 005 반영: 점수 계산 단계(6.2) 추가 — 규칙 점수·감점·가중치, 구간 점수 7개(측정 불가 사유 코드), 종합 점수(재정규화, null 조건), 상위 개선 포인트 감점순. 규칙 평가(6.1)에 `value` 정밀도 반올림 후 판정, `verdictLabel`·`phaseId` 추가. 흐름도 (8'). 결과 스키마 0.4.0·규칙 0.2.0 기준. 열린 문제 8·9 추가 |

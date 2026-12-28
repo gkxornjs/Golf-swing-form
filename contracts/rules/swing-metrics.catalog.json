@@ -1,11 +1,149 @@
 {
   "$schema": "./swing-metrics.catalog.schema.json",
-  "$comment": "status: draft | owner: ai | version: 0.1.1 | 기계용 원본. 사람용 설명본 swing-metrics.md와 값이 같아야 한다(교차 점검). 백엔드 GET /api/v1/metrics가 그대로 응답한다",
-  "catalogVersion": "0.1.1",
+  "$comment": "status: draft | owner: ai | version: 0.2.0 | 기계용 원본. 사람용 설명본 swing-metrics.md와 값이 같아야 한다(교차 점검). 백엔드 GET /api/v1/metrics가 그대로 응답한다 | 변경 이력: 0.1.0(2026-12-24) 신규(결정 004) → 0.1.1(2026-12-24) 정합성 조정(JSON 원본화) → 0.2.0(2026-12-28) 결정 005: verdictLabels(한글 판정 표시 문구), phases(스윙 구간 7개·가중치·이벤트 범위·미측정 사유), metrics[].phaseId, scoring(규칙 점수·가중치·구간/종합 점수 상수·측정 불가 사유 문구) 추가, sources에 GOLFTEC-P2 추가",
+  "catalogVersion": "0.2.0",
   "rulesDoc": "contracts/rules/swing-metrics.md",
   "notice": "범위는 \"정답\"이 아니라 \"투어·숙련 골퍼에서 흔히 관찰되는 범위\"다. 체형·클럽·스타일에 따라 범위 밖이어도 좋은 스윙일 수 있다.",
   "clubRangeFallback": {
     "WEDGE": "IRON"
+  },
+  "verdictLabels": {
+    "GOOD": "양호",
+    "CAUTION": "확인해 볼 점",
+    "NEEDS_WORK": "개선 포인트",
+    "INFO": "참고",
+    "UNAVAILABLE": "측정 불가"
+  },
+  "phases": [
+    {
+      "phaseId": "ADDRESS",
+      "label": "어드레스",
+      "description": "스윙을 시작하기 전 셋업 자세(어깨 기울기, 상체 숙임)",
+      "eventRange": {
+        "start": "ADDRESS",
+        "end": "ADDRESS"
+      },
+      "weight": 15,
+      "unmeasuredReason": null,
+      "sourceIds": []
+    },
+    {
+      "phaseId": "TAKEAWAY",
+      "label": "테이크어웨이",
+      "description": "어드레스에서 손이 허리 높이 근처까지 올라가는 백스윙 초반",
+      "eventRange": {
+        "start": "ADDRESS",
+        "end": "TAKEAWAY_END"
+      },
+      "weight": 10,
+      "unmeasuredReason": "테이크어웨이 기준(샤프트가 지면과 평행할 때의 어깨·골반 회전량)은 클럽 위치와 3D 회전을 알아야 해서 2D 영상으로는 아직 측정하지 않습니다.",
+      "sourceIds": [
+        "GOLFTEC-P2",
+        "SBX-SWAY"
+      ]
+    },
+    {
+      "phaseId": "TOP",
+      "label": "백스윙 탑",
+      "description": "백스윙이 끝나는 탑 자세와, 어드레스부터 탑까지의 머리·골반·무릎 움직임",
+      "eventRange": {
+        "start": "TAKEAWAY_END",
+        "end": "TOP"
+      },
+      "weight": 20,
+      "unmeasuredReason": null,
+      "sourceIds": []
+    },
+    {
+      "phaseId": "DOWNSWING",
+      "label": "다운스윙",
+      "description": "탑에서 임팩트 직전까지의 전환(하체가 먼저 움직이는 순서)과 샬로잉(샤프트가 눕는 동작)",
+      "eventRange": {
+        "start": "TOP",
+        "end": "IMPACT"
+      },
+      "weight": 15,
+      "unmeasuredReason": "샬로잉은 클럽 샤프트를 추적해야 해서 아직 측정하지 않습니다. 전환 동작도 2D 영상으로 잴 수 있는 수치 기준을 찾지 못해 1차에서는 점수를 매기지 않습니다.",
+      "sourceIds": [
+        "SBX-SWAY",
+        "BYRNE-2008"
+      ]
+    },
+    {
+      "phaseId": "IMPACT",
+      "label": "임팩트",
+      "description": "임팩트 순간의 상체 기울기와, 어드레스부터 임팩트까지의 골반 이동(체중 이동 근사, 얼리 익스텐션)",
+      "eventRange": {
+        "start": "IMPACT",
+        "end": "IMPACT"
+      },
+      "weight": 25,
+      "unmeasuredReason": null,
+      "sourceIds": []
+    },
+    {
+      "phaseId": "FINISH",
+      "label": "피니시",
+      "description": "임팩트 이후 스윙을 마무리한 자세",
+      "eventRange": {
+        "start": "IMPACT",
+        "end": "FINISH"
+      },
+      "weight": 5,
+      "unmeasuredReason": null,
+      "sourceIds": []
+    },
+    {
+      "phaseId": "WHOLE_SWING",
+      "label": "스윙 전체",
+      "description": "템포처럼 스윙 전체에 걸친 지표",
+      "eventRange": {
+        "start": "ADDRESS",
+        "end": "FINISH"
+      },
+      "weight": 10,
+      "unmeasuredReason": null,
+      "sourceIds": []
+    }
+  ],
+  "scoring": {
+    "ruleScore": {
+      "good": 100,
+      "cautionEdge": 60,
+      "zeroAtDeviation": 2,
+      "floor": 0,
+      "evidenceCFloor": 60
+    },
+    "ruleWeight": {
+      "confidence": {
+        "HIGH": 1.0,
+        "MEDIUM": 0.7
+      },
+      "evidence": {
+        "A": 1.0,
+        "B": 0.8,
+        "C": 0.5
+      }
+    },
+    "overall": {
+      "minScoredRules": 4,
+      "minPhaseWeightCoverage": 50
+    },
+    "valuePrecision": {
+      "DEGREE": 1,
+      "TORSO_LENGTH": 3,
+      "RATIO": 2
+    },
+    "phaseUnavailableReasons": {
+      "NOT_MEASURED": null,
+      "NO_METRIC_FOR_VIEW": "이 촬영 각도에서는 이 구간을 측정하는 지표가 없습니다.",
+      "INFO_ONLY": "이 구간 지표는 2D 영상에서 측정 신뢰도가 낮아 참고값으로만 보여 주고 점수에 넣지 않습니다.",
+      "UNAVAILABLE": "관절이 가려졌거나 스윙 시점을 찾지 못해 이 구간 지표를 측정하지 못했습니다."
+    },
+    "overallUnavailableReasons": {
+      "TOO_FEW_SCORED_RULES": "점수를 매길 수 있는 지표가 4개 미만이라 종합 점수를 계산하지 않았습니다.",
+      "LOW_PHASE_COVERAGE": "점수를 매긴 구간이 스윙의 절반에 못 미쳐 종합 점수를 계산하지 않았습니다."
+    }
   },
   "metrics": [
     {
@@ -20,6 +158,7 @@
         "event": "IMPACT",
         "baseEvent": "ADDRESS"
       },
+      "phaseId": "WHOLE_SWING",
       "unit": "RATIO",
       "calculation": "`(t[TOP] − t[ADDRESS]) / (t[IMPACT] − t[TOP])`, `t` = `frames.timeSec`",
       "range": {
@@ -71,6 +210,7 @@
         "kind": "AT_EVENT",
         "event": "ADDRESS"
       },
+      "phaseId": "ADDRESS",
       "unit": "DEGREE",
       "seriesId": "SHOULDER_TILT",
       "calculation": "리드 어깨→트레일 어깨 선이 수평과 이루는 각, **트레일 어깨가 낮으면 +**. 시계열 `SHOULDER_TILT`(리드 어깨가 낮으면 +)의 부호를 뒤집은 값: `−SHOULDER_TILT[ADDRESS]`",
@@ -125,6 +265,7 @@
         "event": "TOP",
         "baseEvent": "ADDRESS"
       },
+      "phaseId": "TOP",
       "unit": "TORSO_LENGTH",
       "seriesId": "HEAD_SWAY",
       "calculation": "코(`NOSE`) x의 (TOP − ADDRESS) 픽셀 변위 × 타깃 방향 부호 / S. **타깃 방향 +**(타깃 반대쪽 이동은 −). 시계열 `HEAD_SWAY[TOP]`",
@@ -169,6 +310,7 @@
         "event": "TOP",
         "baseEvent": "ADDRESS"
       },
+      "phaseId": "TOP",
       "unit": "TORSO_LENGTH",
       "seriesId": "HEAD_LIFT",
       "calculation": "코 y의 (TOP − ADDRESS) 픽셀 변위 / S, **위쪽 +**. 새 시계열 `HEAD_LIFT`",
@@ -212,6 +354,7 @@
         "event": "TOP",
         "baseEvent": "ADDRESS"
       },
+      "phaseId": "TOP",
       "unit": "TORSO_LENGTH",
       "seriesId": "PELVIS_SWAY",
       "calculation": "골반 중심(양 고관절 중점) x의 (TOP − ADDRESS) 변위 × 타깃 방향 부호 / S, **타깃 방향 +**. 시계열 `PELVIS_SWAY[TOP]`",
@@ -266,6 +409,7 @@
         "event": "IMPACT",
         "baseEvent": "ADDRESS"
       },
+      "phaseId": "IMPACT",
       "unit": "TORSO_LENGTH",
       "seriesId": "PELVIS_SWAY",
       "calculation": "`PELVIS_SWAY[IMPACT]`(타깃 방향 +)",
@@ -321,6 +465,7 @@
         "kind": "AT_EVENT",
         "event": "IMPACT"
       },
+      "phaseId": "IMPACT",
       "unit": "DEGREE",
       "seriesId": "SPINE_SIDE_BEND",
       "calculation": "골반 중점→어깨 중점 선이 수직에서 기운 각, **타깃 반대쪽(트레일 쪽) 기울기 +**. 시계열 `SPINE_SIDE_BEND[IMPACT]`",
@@ -374,6 +519,7 @@
         "kind": "AT_EVENT",
         "event": "FINISH"
       },
+      "phaseId": "FINISH",
       "unit": "RATIO",
       "seriesId": "PELVIS_STANCE_POSITION",
       "calculation": "`(골반중심.x − 트레일발목.x) / (리드발목.x − 트레일발목.x)` (픽셀 x). 0 = 트레일 발목 위, 1 = 리드 발목 위, 1 초과 = 리드 발 바깥. 새 시계열 `PELVIS_STANCE_POSITION`",
@@ -416,6 +562,7 @@
         "kind": "AT_EVENT",
         "event": "TOP"
       },
+      "phaseId": "TOP",
       "unit": "DEGREE",
       "seriesId": "LEAD_ARM_ANGLE",
       "calculation": "리드 어깨–팔꿈치–손목 내각(180 = 쭉 폄). 시계열 `LEAD_ARM_ANGLE[TOP]`",
@@ -446,6 +593,7 @@
         "kind": "AT_EVENT",
         "event": "ADDRESS"
       },
+      "phaseId": "ADDRESS",
       "unit": "DEGREE",
       "seriesId": "SPINE_FORWARD_BEND",
       "calculation": "골반 중점→어깨 중점 선이 수직에서 볼 쪽으로 기운 각(볼 쪽 +). 시계열 `SPINE_FORWARD_BEND[ADDRESS]`",
@@ -490,6 +638,7 @@
         "event": "TOP",
         "baseEvent": "ADDRESS"
       },
+      "phaseId": "TOP",
       "unit": "DEGREE",
       "seriesId": "TRAIL_KNEE_FLEX",
       "calculation": "`TRAIL_KNEE_FLEX[ADDRESS] − TRAIL_KNEE_FLEX[TOP]`. **펴지면 +**, 더 굽혀지면 −",
@@ -543,6 +692,7 @@
         "event": "IMPACT",
         "baseEvent": "ADDRESS"
       },
+      "phaseId": "IMPACT",
       "unit": "TORSO_LENGTH",
       "seriesId": "PELVIS_THRUST",
       "calculation": "골반 중심 x의 (IMPACT − ADDRESS) 변위 × 볼 방향 부호 / S, **볼 쪽 +**. 시계열 `PELVIS_THRUST[IMPACT]`",
@@ -587,6 +737,7 @@
         "event": "IMPACT",
         "baseEvent": "ADDRESS"
       },
+      "phaseId": "IMPACT",
       "unit": "DEGREE",
       "seriesId": "SPINE_FORWARD_BEND",
       "calculation": "`SPINE_FORWARD_BEND[IMPACT] − SPINE_FORWARD_BEND[ADDRESS]`. − = 일어섬(자세 무너짐), + = 더 숙임",
@@ -634,7 +785,7 @@
       "citation": "MyGolfSpy, “‘Don’t Sway Off the Ball.’ Myth Or Fact? Here’s What Tour Players Do” (Sportsbox AI) — https://mygolfspy.com/news-opinion/dont-sway-off-the-ball-myth-or-fact-heres-what-tour-players-do/",
       "url": "https://mygolfspy.com/news-opinion/dont-sway-off-the-ball-myth-or-fact-heres-what-tour-players-do/",
       "type": "분석 업체 투어 DB",
-      "usage": "탑·임팩트 골반 좌우 이동 평균·투어 범위"
+      "usage": "탑·임팩트 골반 좌우 이동 평균·투어 범위. 백스윙 샤프트 평행 시점 범위·탑 시점 골반 속도(테이크어웨이·다운스윙 구간 후보 검토, 2.6)"
     },
     {
       "sourceId": "SBX-GAP",
@@ -693,6 +844,13 @@
       "usage": "투어 셋업 어깨 기울기 약 8°"
     },
     {
+      "sourceId": "GOLFTEC-P2",
+      "citation": "Golf Digest, GOLFTEC 모션 데이터 기사(테이크어웨이 샤프트 지면 평행 시점의 어깨·골반 회전) — https://www.golfdigest.com/story/the-one-move-every-pro-makes-anybody-can-do-itbut-most-of-us-dont",
+      "url": "https://www.golfdigest.com/story/the-one-move-every-pro-makes-anybody-can-do-itbut-most-of-us-dont",
+      "type": "교습 매체(교습 업체 모션 데이터, 투어 200명 이상)",
+      "usage": "샤프트 평행 시점 어깨 회전 투어 약 53°(아마추어 10~30° 적음)·골반 25~30° — 테이크어웨이 구간 후보 검토(2.6), 지표로 쓰지 않음"
+    },
+    {
       "sourceId": "GOLFTEC-ARM",
       "citation": "GOLFTEC, “Keep Your Lead Arm Straight Throughout Your Swing” — https://golftec.com/blog-posts/keep-your-lead-arm-straight-throughout-your-swing",
       "url": "https://golftec.com/blog-posts/keep-your-lead-arm-straight-throughout-your-swing",
@@ -711,7 +869,7 @@
       "citation": "Byrne, D. & Kenny, I. (2008). Comparison of Swing Patterns for High and Low Handicap Golfers. ISBS Conference Proceedings, Seoul — https://ojs.ub.uni-konstanz.de/cpa/article/view/1991/1859",
       "url": "https://ojs.ub.uni-konstanz.de/cpa/article/view/1991/1859",
       "type": "학회 논문(소표본)",
-      "usage": "탑 머리 좌우·상하 이동, 핸디캡 그룹별"
+      "usage": "탑 머리 좌우·상하 이동, 핸디캡 그룹별. 임팩트 머리 좌우 이동(다운스윙 구간 후보 검토, 2.6)"
     },
     {
       "sourceId": "KIM-2018",

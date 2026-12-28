@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://golf-swing-form/contracts/messages/analysis-result.schema.json",
-  "$comment": "status: draft | owner: ai | version: 0.3.1 | 성공 전용. 루트 = 요약 결과 result.json, 키 = 요청 메시지 output.prefix + 'result.json' (= results/{analysisId}/result.json). 저장 순서: pose.json → detail.json → result.json(항상 마지막, 생성 = 완료 이벤트). 프레임별 상세는 $defs/analysisDetail 형식의 detail.json, 사용자 포즈 시퀀스는 contracts/pose/pose-sequence.md 형식의 pose.json. 처리된 실패는 analysis-error.schema.json 형식의 error.json(결정 003 D2). 진단 규칙(metricId, 범위, 판정, 피드백)은 contracts/rules/swing-metrics.catalog.json(기계용 원본, 사람용 설명 swing-metrics.md), 버전은 pipeline.rulesVersion(= catalogVersion). 프레임 인덱스는 pose-sequence.md의 샘플링 후 0-based 인덱스. 근거: ai/docs/pipeline.md, 결정 004 | 변경 이력: 0.1.0(2026-12-01) 초안 → 0.2.0(2026-12-21) 결정 003 반영: 성공 전용, summary·detailRef 필수, 실패는 analysis-error로 분리 → 0.3.0(2026-12-24) 결정 004 반영(호환 안 됨): 프로 비교 중심에서 규칙 기반 진단 중심으로 재설계. referenceSwingId·proGolferId·summary.metrics/highlights/handPath·orientation.referenceHandedness 제거, handedness{value,assumed}·swing{events,phases,tempo,poseQuality}·checks[]·summary{overallScore(선택),verdictCounts,topImprovements}·pipeline.rulesVersion 추가, 이전 내 스윙 비교는 선택 baselineComparison(0.2.0 DTW 비교 구조 재사용), 기준 관련 실패 코드는 결과 경고 BASELINE_*로 이동, 단위 RATIO 추가, 시계열 id를 seriesId로 분리(HEAD_LIFT, PELVIS_STANCE_POSITION 추가). detail.json: user·reference·referenceOverlay·alignment를 평탄화(video·timeSec·landmarks·visibility·events) 하고 프로 정렬 데이터는 선택 baseline으로, 판정 보조선 checkOverlays(선택) 추가. → 0.3.1(2026-12-24) 정합성 조정(오케스트레이터, 호환됨): checks[].metricId가 한 결과 안에서 유일하다는 제약을 checks 설명에 명시(백엔드 요청 004-A2, 추이 API가 metricId로 항목 하나를 고름), poseRef를 필수로(0.3.x 결과 = pose.json 보장, 백엔드 baseline 검증 근거), rulesVersion = swing-metrics.catalog.json catalogVersion이며 major.minor가 다르면 비교하지 않음, check.range·label·feedback의 출처를 카탈로그 JSON으로, baseline 두 층 검증(백엔드 422 사전 검증 + Lambda 경고) 문장 추가, 예시 FINISH_BALANCE label을 카탈로그와 일치(\"피니시 골반 위치(리드 발 쪽, 체중 근사)\"), 예시 schemaVersion 0.3.1·rulesVersion 0.1.1.",
+  "$comment": "status: draft | owner: ai | version: 0.4.0 | 성공 전용. 루트 = 요약 결과 result.json, 키 = 요청 메시지 output.prefix + 'result.json' (= results/{analysisId}/result.json). 저장 순서: pose.json → detail.json → result.json(항상 마지막, 생성 = 완료 이벤트). 프레임별 상세는 $defs/analysisDetail 형식의 detail.json, 사용자 포즈 시퀀스는 contracts/pose/pose-sequence.md 형식의 pose.json. 처리된 실패는 analysis-error.schema.json 형식의 error.json(결정 003 D2). 진단 규칙(metricId, 범위, 판정, 피드백)은 contracts/rules/swing-metrics.catalog.json(기계용 원본, 사람용 설명 swing-metrics.md), 버전은 pipeline.rulesVersion(= catalogVersion). 프레임 인덱스는 pose-sequence.md의 샘플링 후 0-based 인덱스. 근거: ai/docs/pipeline.md, 결정 004·005 | 변경 이력: 0.1.0(2026-12-01) 초안 → 0.2.0(2026-12-21) 결정 003 반영: 성공 전용, summary·detailRef 필수, 실패는 analysis-error로 분리 → 0.3.0(2026-12-24) 결정 004 반영(호환 안 됨): 프로 비교 중심에서 규칙 기반 진단 중심으로 재설계. referenceSwingId·proGolferId·summary.metrics/highlights/handPath·orientation.referenceHandedness 제거, handedness{value,assumed}·swing{events,phases,tempo,poseQuality}·checks[]·summary{overallScore(선택),verdictCounts,topImprovements}·pipeline.rulesVersion 추가, 이전 내 스윙 비교는 선택 baselineComparison(0.2.0 DTW 비교 구조 재사용), 기준 관련 실패 코드는 결과 경고 BASELINE_*로 이동, 단위 RATIO 추가, 시계열 id를 seriesId로 분리(HEAD_LIFT, PELVIS_STANCE_POSITION 추가). detail.json: user·reference·referenceOverlay·alignment를 평탄화(video·timeSec·landmarks·visibility·events) 하고 프로 정렬 데이터는 선택 baseline으로, 판정 보조선 checkOverlays(선택) 추가. → 0.3.1(2026-12-24) 정합성 조정(오케스트레이터, 호환됨): checks[].metricId가 한 결과 안에서 유일하다는 제약을 checks 설명에 명시(백엔드 요청 004-A2, 추이 API가 metricId로 항목 하나를 고름), poseRef를 필수로(0.3.x 결과 = pose.json 보장, 백엔드 baseline 검증 근거), rulesVersion = swing-metrics.catalog.json catalogVersion이며 major.minor가 다르면 비교하지 않음, check.range·label·feedback의 출처를 카탈로그 JSON으로, baseline 두 층 검증(백엔드 422 사전 검증 + Lambda 경고) 문장 추가, 예시 FINISH_BALANCE label을 카탈로그와 일치(\"피니시 골반 위치(리드 발 쪽, 체중 근사)\"), 예시 schemaVersion 0.3.1·rulesVersion 0.1.1. → 0.4.0(2026-12-28) 결정 005 반영(0.3.x와 호환 안 됨, rulesVersion 0.2.x와 짝): 점수 체계 = 규칙 점수(0~100, 연속) → 구간 점수 → 종합 점수(swing-metrics.md 2.5). checks[]에 phaseId·verdictLabel·score·deduction·weight 필수 추가. summary.overallScore 필수(nullable, 0.1.x 통과율과 다른 공식, 정수)·overallUnavailableReason·overallUnavailableMessage·phaseScores[](7개 구간: 점수·가중치·측정 불가 사유·규칙별 감점) 추가, topImprovements[]에 phaseId·verdictLabel·score·deduction 필수 추가(정렬 = 감점 내림차순). $defs/phaseId(점수 구간 7개, swing.phases[].phase와 다른 목록)·phaseScore 추가. 한글 판정 표시 문구 verdictLabel을 결과에 복사(결정 005 D1: 카탈로그 없이 표시 가능, 저장 당시 문구 보존). 예시를 사용자 실측값으로 재계산(종합 89).",
   "title": "AnalysisResult",
   "description": "스윙 분석 성공 결과(규칙 기반 진단). status는 항상 COMPLETED. 실패는 contracts/messages/analysis-error.schema.json.",
   "type": "object",
@@ -26,7 +26,7 @@
     "schemaVersion": {
       "type": "string",
       "pattern": "^\\d+\\.\\d+\\.\\d+$",
-      "description": "이 스키마의 버전(semver). 현재 0.3.1. 소비자는 1.0 이후 major가, 0.x 동안은 major.minor가 다르면 반영하지 않는다(analysis-request와 같은 규칙). analysis-result와 analysis-error는 같은 버전 줄을 쓴다"
+      "description": "이 스키마의 버전(semver). 현재 0.4.0. 소비자는 1.0 이후 major가, 0.x 동안은 major.minor가 다르면 반영하지 않는다(analysis-request와 같은 규칙). 0.4.0 변경은 성공 결과에만 해당하며 analysis-error는 0.3.x를 유지한다"
     },
     "analysisId": {
       "$ref": "#/$defs/uuid"
@@ -100,7 +100,7 @@
         "rulesVersion": {
           "type": "string",
           "pattern": "^\\d+\\.\\d+\\.\\d+$",
-          "description": "적용한 진단 규칙 버전 = contracts/rules/swing-metrics.catalog.json의 catalogVersion(= swing-metrics.md version). major.minor가 다르면 판정·점수를 서로 비교하지 않는다(patch는 문서·형식만 다름)"
+          "description": "적용한 진단 규칙 버전 = contracts/rules/swing-metrics.catalog.json의 catalogVersion(= swing-metrics.md version). major.minor가 다르면 판정·점수를 서로 비교하지 않는다(patch는 문서·형식만 다름). 점수 공식은 0.2.0부터 연속 규칙 점수·구간 점수 방식이며 0.1.x의 overallScore(규칙 통과율)와 비교하지 않는다"
         }
       }
     },
@@ -147,7 +147,7 @@
     },
     "checks": {
       "type": "array",
-      "description": "규칙 기반 진단 결과. 촬영 각도에서 측정하는 지표만, 카탈로그(swing-metrics.catalog.json) metrics[] 순서. 측정 불가 지표도 verdict UNAVAILABLE로 포함. **metricId는 한 결과 안에서 유일하다**(같은 지표를 두 번 넣지 않는다). JSON Schema로 표현할 수 없어 생산자(Lambda)가 보장하고 교차 점검이 확인한다. 백엔드 GET /metrics/{metricId}/history는 checks[]에서 metricId가 같은 항목 하나를 그대로 돌려준다. summary.topImprovements[].metricId는 checks[]에 있는 값이다",
+      "description": "규칙 기반 진단 결과. 촬영 각도에서 측정하는 지표만, 카탈로그(swing-metrics.catalog.json) metrics[] 순서. 측정 불가 지표도 verdict UNAVAILABLE로 포함. **metricId는 한 결과 안에서 유일하다**(같은 지표를 두 번 넣지 않는다). JSON Schema로 표현할 수 없어 생산자(Lambda)가 보장하고 교차 점검이 확인한다. 백엔드 GET /metrics/{metricId}/history는 checks[]에서 metricId가 같은 항목 하나를 그대로 돌려준다. summary.topImprovements[].metricId는 checks[]에 있는 값이다. 각 항목은 phaseId 하나에 속하고(카탈로그 metrics[].phaseId), 점수 대상(GOOD·CAUTION·NEEDS_WORK)이면 score·deduction·weight가 있다",
       "items": {
         "$ref": "#/$defs/check"
       }
@@ -185,7 +185,7 @@
       }
     },
     "poseRef": {
-      "description": "이번 분석의 포즈 시퀀스 위치. key = output.prefix + 'pose.json'(pose-sequence.md). 0.3.x Lambda는 성공 시 항상 pose.json을 detail.json·result.json보다 먼저 쓰므로 0.3.x 결과에는 항상 있다(0.3.1부터 필수). 다음 분석의 baseline이 된다",
+      "description": "이번 분석의 포즈 시퀀스 위치. key = output.prefix + 'pose.json'(pose-sequence.md). 0.3 이후 Lambda는 성공 시 항상 pose.json을 detail.json·result.json보다 먼저 쓰므로 0.3.0 이후 결과에는 항상 있다(0.3.1부터 필수). 다음 분석의 baseline이 된다",
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -265,6 +265,33 @@
         "FOLLOW_THROUGH"
       ]
     },
+    "phaseId": {
+      "type": "string",
+      "enum": [
+        "ADDRESS",
+        "TAKEAWAY",
+        "TOP",
+        "DOWNSWING",
+        "IMPACT",
+        "FINISH",
+        "WHOLE_SWING"
+      ],
+      "description": "점수 구간 id(결정 005 D2, 카탈로그 phases[].phaseId, swing-metrics.md 2.6). 위 $defs/phase(동작 구간, swing.phases 영상 탐색용)와 다른 목록이다"
+    },
+    "verdictLabel": {
+      "type": "string",
+      "minLength": 1,
+      "description": "verdict의 한글 표시 문구. 분석 당시 카탈로그 verdictLabels[verdict]를 복사(GOOD 양호 / CAUTION 확인해 볼 점 / NEEDS_WORK 개선 포인트 / INFO 참고 / UNAVAILABLE 측정 불가)"
+    },
+    "ruleScore": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0,
+      "maximum": 100,
+      "description": "규칙 점수 0~100 정수(swing-metrics.md 2.5.1). GOOD 100, CAUTION 60~99, NEEDS_WORK 0~59. INFO·UNAVAILABLE이면 null"
+    },
     "metricId": {
       "type": "string",
       "description": "진단 지표 id. 정의·범위·피드백은 contracts/rules/swing-metrics.catalog.json(metrics[].metricId, 설명본 swing-metrics.md). FACE_ON: TEMPO_RATIO, SHOULDER_TILT_ADDRESS, HEAD_SWAY_TOP, HEAD_LIFT_TOP, PELVIS_SWAY_TOP, PELVIS_SHIFT_IMPACT, SPINE_TILT_IMPACT, FINISH_BALANCE, LEAD_ARM_TOP / DOWN_THE_LINE: TEMPO_RATIO, HEAD_LIFT_TOP, SPINE_FORWARD_BEND_ADDRESS, TRAIL_KNEE_EXTENSION_TOP, PELVIS_THRUST_IMPACT, FORWARD_BEND_CHANGE_IMPACT",
@@ -314,7 +341,7 @@
     },
     "verdict": {
       "type": "string",
-      "description": "swing-metrics.md 2.1. GOOD: 일반 범위 / CAUTION: 확인해 볼 점 / NEEDS_WORK: 개선 포인트 / INFO: 신뢰도 LOW 또는 범위 없음, 판정 안 함 / UNAVAILABLE: 측정 불가",
+      "description": "swing-metrics.md 2.1. 화면 표시 문구는 카탈로그 verdictLabels(결정 005 D1): GOOD 양호 / CAUTION 확인해 볼 점 / NEEDS_WORK 개선 포인트 / INFO 참고(신뢰도 LOW 또는 범위 없음, 판정·점수 안 함) / UNAVAILABLE 측정 불가(점수 안 함)",
       "enum": [
         "GOOD",
         "CAUTION",
@@ -458,7 +485,12 @@
         "confidence",
         "evidenceLevel",
         "feedback",
-        "sourceIds"
+        "sourceIds",
+        "phaseId",
+        "verdictLabel",
+        "score",
+        "deduction",
+        "weight"
       ],
       "properties": {
         "metricId": {
@@ -466,7 +498,11 @@
         },
         "label": {
           "type": "string",
-          "description": "한국어 지표 이름(카탈로그 metrics[].label과 같음). 화면 표시용"
+          "description": "한글 지표 이름(카탈로그 metrics[].label과 같음). 화면 표시용"
+        },
+        "phaseId": {
+          "$ref": "#/$defs/phaseId",
+          "description": "이 지표가 속한 점수 구간(카탈로그 metrics[].phaseId)"
         },
         "seriesId": {
           "$ref": "#/$defs/seriesId",
@@ -508,7 +544,7 @@
         },
         "value": {
           "$ref": "#/$defs/nullableNumber",
-          "description": "측정값(swing-metrics.md의 부호·단위 정의). UNAVAILABLE이면 null"
+          "description": "측정값(swing-metrics.md의 부호·단위 정의). 단위별 정밀도(DEGREE 소수 1자리, TORSO_LENGTH 3자리, RATIO 2자리, 카탈로그 scoring.valuePrecision)로 반올림하며 판정·점수는 이 값으로 계산한다. UNAVAILABLE이면 null"
         },
         "unit": {
           "$ref": "#/$defs/unit"
@@ -549,6 +585,30 @@
         },
         "verdict": {
           "$ref": "#/$defs/verdict"
+        },
+        "verdictLabel": {
+          "$ref": "#/$defs/verdictLabel"
+        },
+        "score": {
+          "$ref": "#/$defs/ruleScore"
+        },
+        "deduction": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 100,
+          "description": "감점 = 100 − score. INFO·UNAVAILABLE이면 null"
+        },
+        "weight": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "exclusiveMinimum": 0,
+          "maximum": 1,
+          "description": "규칙 가중치 w = 신뢰도 가중치(이 항목의 confidence) × 근거 강도 가중치(swing-metrics.md 2.5.2, 소수 2자리). 구간 점수 가중 평균에 쓴다. INFO·UNAVAILABLE이면 null"
         },
         "deviation": {
           "type": [
@@ -606,22 +666,45 @@
       }
     },
     "summary": {
-      "description": "화면 첫 진입용 요약",
+      "description": "화면 첫 진입용 요약(결정 005 D2: 종합 점수 → 구간별 점수 → 규칙별 점수·감점)",
       "type": "object",
       "additionalProperties": false,
       "required": [
+        "overallScore",
+        "overallUnavailableReason",
+        "overallUnavailableMessage",
         "verdictCounts",
+        "phaseScores",
         "topImprovements"
       ],
       "properties": {
         "overallScore": {
           "type": [
-            "number",
+            "integer",
             "null"
           ],
           "minimum": 0,
           "maximum": 100,
-          "description": "(선택) 규칙 통과율 점수(swing-metrics.md 2.5). 판정 대상 check가 4개 미만이면 null. 실력 점수가 아니며 촬영 각도·rulesVersion이 다르면 비교 불가"
+          "description": "종합 점수 0~100 정수(swing-metrics.md 2.5.4) = 점수 있는 구간 점수의 구간 가중치 가중 평균(재정규화). 점수 대상 규칙 4개 미만이거나 점수 있는 구간 가중치 합이 50 미만이면 null. 규칙 범위에 드는 정도이지 실력 점수가 아니며 촬영 각도·rulesVersion(major.minor)이 다르면 비교 불가"
+        },
+        "overallUnavailableReason": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "TOO_FEW_SCORED_RULES",
+            "LOW_PHASE_COVERAGE",
+            null
+          ],
+          "description": "overallScore가 null인 이유(점수가 있으면 null)"
+        },
+        "overallUnavailableMessage": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "위 사유의 한글 화면 문구(카탈로그 scoring.overallUnavailableReasons). 점수가 있으면 null"
         },
         "verdictCounts": {
           "description": "checks[]의 판정별 개수",
@@ -657,22 +740,38 @@
             }
           }
         },
+        "phaseScores": {
+          "type": "array",
+          "minItems": 7,
+          "maxItems": 7,
+          "description": "구간별 점수. 카탈로그 phases[] 순서로 7개 구간을 항상 모두 싣는다(측정하지 않은 구간은 score null + 사유). phaseId는 유일",
+          "items": {
+            "$ref": "#/$defs/phaseScore"
+          }
+        },
         "topImprovements": {
           "type": "array",
           "maxItems": 3,
-          "description": "상위 개선 포인트 0~3개(swing-metrics.md 2.4 순서). 없으면 빈 배열. 상세는 같은 metricId의 checks 항목",
+          "description": "상위 개선 포인트 0~3개(swing-metrics.md 2.4: CAUTION·NEEDS_WORK 중 감점 내림차순 → 규칙 가중치 내림차순 → 카탈로그 순서). 없으면 빈 배열. 상세는 같은 metricId의 checks 항목",
           "items": {
             "type": "object",
             "additionalProperties": false,
             "required": [
               "metricId",
+              "phaseId",
               "verdict",
+              "verdictLabel",
               "label",
+              "score",
+              "deduction",
               "feedback"
             ],
             "properties": {
               "metricId": {
                 "$ref": "#/$defs/metricId"
+              },
+              "phaseId": {
+                "$ref": "#/$defs/phaseId"
               },
               "verdict": {
                 "type": "string",
@@ -681,11 +780,165 @@
                   "CAUTION"
                 ]
               },
+              "verdictLabel": {
+                "$ref": "#/$defs/verdictLabel"
+              },
               "label": {
                 "type": "string"
               },
+              "score": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 99
+              },
+              "deduction": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 100
+              },
               "feedback": {
                 "type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
+    "phaseScore": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "phaseId",
+        "label",
+        "score",
+        "weight",
+        "effectiveWeight",
+        "ruleCount",
+        "scoredRuleCount",
+        "unavailableReason",
+        "unavailableMessage",
+        "deductions"
+      ],
+      "properties": {
+        "phaseId": {
+          "$ref": "#/$defs/phaseId"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "description": "한글 구간 이름(카탈로그 phases[].label)"
+        },
+        "score": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 100,
+          "description": "구간 점수 = 이 구간 점수 대상 규칙의 score를 weight로 가중 평균해 정수 반올림(swing-metrics.md 2.5.3). 점수 대상 규칙이 없으면 null"
+        },
+        "weight": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100,
+          "description": "구간 가중치(카탈로그 phases[].weight, 합 100)"
+        },
+        "effectiveWeight": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 100,
+          "description": "종합 점수에 실제로 쓰인 비중(%) = weight / 점수 있는 구간 weight 합 × 100, 소수 1자리. 구간 점수나 종합 점수가 null이면 null"
+        },
+        "ruleCount": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "이 구간에 속한 checks 수(INFO·UNAVAILABLE 포함)"
+        },
+        "scoredRuleCount": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "점수 대상(GOOD·CAUTION·NEEDS_WORK) checks 수"
+        },
+        "unavailableReason": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "NOT_MEASURED",
+            "NO_METRIC_FOR_VIEW",
+            "INFO_ONLY",
+            "UNAVAILABLE",
+            null
+          ],
+          "description": "score가 null인 이유(swing-metrics.md 2.5.3). NOT_MEASURED: 1차 측정 지표가 없는 구간(테이크어웨이·다운스윙), NO_METRIC_FOR_VIEW: 이 촬영 각도에 지표 없음, INFO_ONLY: 모두 참고값, UNAVAILABLE: 측정 불가 포함. 점수가 있으면 null"
+        },
+        "unavailableMessage": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "위 사유의 한글 화면 문구(카탈로그 scoring.phaseUnavailableReasons, NOT_MEASURED는 phases[].unmeasuredReason). 점수가 있으면 null"
+        },
+        "deductions": {
+          "type": "array",
+          "description": "점수 대상 규칙별 점수·감점. phaseDeduction 내림차순(같으면 deduction 내림차순 → checks 순서). 감점 0(GOOD)도 포함. score가 null이면 빈 배열",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "metricId",
+              "label",
+              "verdict",
+              "verdictLabel",
+              "score",
+              "deduction",
+              "weight",
+              "phaseDeduction"
+            ],
+            "properties": {
+              "metricId": {
+                "$ref": "#/$defs/metricId"
+              },
+              "label": {
+                "type": "string"
+              },
+              "verdict": {
+                "type": "string",
+                "enum": [
+                  "GOOD",
+                  "CAUTION",
+                  "NEEDS_WORK"
+                ]
+              },
+              "verdictLabel": {
+                "$ref": "#/$defs/verdictLabel"
+              },
+              "score": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 100
+              },
+              "deduction": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 100,
+                "description": "규칙 감점 = 100 − score"
+              },
+              "weight": {
+                "type": "number",
+                "exclusiveMinimum": 0,
+                "maximum": 1,
+                "description": "규칙 가중치(checks[].weight)"
+              },
+              "phaseDeduction": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 100,
+                "description": "이 규칙이 구간 점수에서 깎은 몫 = weight / 구간 weight 합 × deduction, 소수 1자리. 구간의 합 ≈ 100 − 구간 score(반올림 차 ±1)"
               }
             }
           }

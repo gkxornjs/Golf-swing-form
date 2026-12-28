@@ -1,5 +1,5 @@
 {
-  "schemaVersion": "0.3.1",
+  "schemaVersion": "0.4.0",
   "analysisId": "5b2e7c1a-9d3f-4f6e-8a1b-2c4d6e8f0a12",
   "videoId": "a65b40b6-f0d2-44e4-b492-d4e6ef447d77",
   "status": "COMPLETED",
@@ -9,13 +9,13 @@
     "value": "RIGHT",
     "assumed": false
   },
-  "completedAt": "2026-12-24T05:43:40Z",
+  "completedAt": "2026-12-28T05:43:40Z",
   "processingMs": 8807,
   "pipeline": {
-    "pipelineVersion": "0.3.0",
+    "pipelineVersion": "0.4.0",
     "mediapipeVersion": "1.2.3",
     "model": "pose_landmarker_full",
-    "rulesVersion": "0.1.1"
+    "rulesVersion": "0.2.0"
   },
   "warnings": [],
   "swing": {
@@ -91,7 +91,9 @@
     }
   },
   "summary": {
-    "overallScore": 80,
+    "overallScore": 89,
+    "overallUnavailableReason": null,
+    "overallUnavailableMessage": null,
     "verdictCounts": {
       "GOOD": 6,
       "CAUTION": 1,
@@ -99,17 +101,196 @@
       "INFO": 1,
       "UNAVAILABLE": 0
     },
+    "phaseScores": [
+      {
+        "phaseId": "ADDRESS",
+        "label": "어드레스",
+        "score": 100,
+        "weight": 15,
+        "effectiveWeight": 20.0,
+        "ruleCount": 1,
+        "scoredRuleCount": 1,
+        "unavailableReason": null,
+        "unavailableMessage": null,
+        "deductions": [
+          {
+            "metricId": "SHOULDER_TILT_ADDRESS",
+            "label": "어드레스 어깨 기울기",
+            "verdict": "GOOD",
+            "verdictLabel": "양호",
+            "score": 100,
+            "deduction": 0,
+            "weight": 0.56,
+            "phaseDeduction": 0.0
+          }
+        ]
+      },
+      {
+        "phaseId": "TAKEAWAY",
+        "label": "테이크어웨이",
+        "score": null,
+        "weight": 10,
+        "effectiveWeight": null,
+        "ruleCount": 0,
+        "scoredRuleCount": 0,
+        "unavailableReason": "NOT_MEASURED",
+        "unavailableMessage": "테이크어웨이 기준(샤프트가 지면과 평행할 때의 어깨·골반 회전량)은 클럽 위치와 3D 회전을 알아야 해서 2D 영상으로는 아직 측정하지 않습니다.",
+        "deductions": []
+      },
+      {
+        "phaseId": "TOP",
+        "label": "백스윙 탑",
+        "score": 95,
+        "weight": 20,
+        "effectiveWeight": 26.7,
+        "ruleCount": 4,
+        "scoredRuleCount": 3,
+        "unavailableReason": null,
+        "unavailableMessage": null,
+        "deductions": [
+          {
+            "metricId": "PELVIS_SWAY_TOP",
+            "label": "탑 골반 좌우 이동(스웨이)",
+            "verdict": "CAUTION",
+            "verdictLabel": "확인해 볼 점",
+            "score": 82,
+            "deduction": 18,
+            "weight": 0.7,
+            "phaseDeduction": 5.5
+          },
+          {
+            "metricId": "HEAD_SWAY_TOP",
+            "label": "백스윙 머리 좌우 이동",
+            "verdict": "GOOD",
+            "verdictLabel": "양호",
+            "score": 100,
+            "deduction": 0,
+            "weight": 0.8,
+            "phaseDeduction": 0.0
+          },
+          {
+            "metricId": "HEAD_LIFT_TOP",
+            "label": "백스윙 머리 상하 이동",
+            "verdict": "GOOD",
+            "verdictLabel": "양호",
+            "score": 100,
+            "deduction": 0,
+            "weight": 0.8,
+            "phaseDeduction": 0.0
+          }
+        ]
+      },
+      {
+        "phaseId": "DOWNSWING",
+        "label": "다운스윙",
+        "score": null,
+        "weight": 15,
+        "effectiveWeight": null,
+        "ruleCount": 0,
+        "scoredRuleCount": 0,
+        "unavailableReason": "NOT_MEASURED",
+        "unavailableMessage": "샬로잉은 클럽 샤프트를 추적해야 해서 아직 측정하지 않습니다. 전환 동작도 2D 영상으로 잴 수 있는 수치 기준을 찾지 못해 1차에서는 점수를 매기지 않습니다.",
+        "deductions": []
+      },
+      {
+        "phaseId": "IMPACT",
+        "label": "임팩트",
+        "score": 70,
+        "weight": 25,
+        "effectiveWeight": 33.3,
+        "ruleCount": 2,
+        "scoredRuleCount": 2,
+        "unavailableReason": null,
+        "unavailableMessage": null,
+        "deductions": [
+          {
+            "metricId": "SPINE_TILT_IMPACT",
+            "label": "임팩트 상체 기울기(축 기울기)",
+            "verdict": "NEEDS_WORK",
+            "verdictLabel": "개선 포인트",
+            "score": 39,
+            "deduction": 61,
+            "weight": 0.7,
+            "phaseDeduction": 30.5
+          },
+          {
+            "metricId": "PELVIS_SHIFT_IMPACT",
+            "label": "임팩트 골반 타깃 쪽 이동(체중 이동 근사)",
+            "verdict": "GOOD",
+            "verdictLabel": "양호",
+            "score": 100,
+            "deduction": 0,
+            "weight": 0.7,
+            "phaseDeduction": 0.0
+          }
+        ]
+      },
+      {
+        "phaseId": "FINISH",
+        "label": "피니시",
+        "score": 100,
+        "weight": 5,
+        "effectiveWeight": 6.7,
+        "ruleCount": 1,
+        "scoredRuleCount": 1,
+        "unavailableReason": null,
+        "unavailableMessage": null,
+        "deductions": [
+          {
+            "metricId": "FINISH_BALANCE",
+            "label": "피니시 골반 위치(리드 발 쪽, 체중 근사)",
+            "verdict": "GOOD",
+            "verdictLabel": "양호",
+            "score": 100,
+            "deduction": 0,
+            "weight": 0.35,
+            "phaseDeduction": 0.0
+          }
+        ]
+      },
+      {
+        "phaseId": "WHOLE_SWING",
+        "label": "스윙 전체",
+        "score": 100,
+        "weight": 10,
+        "effectiveWeight": 13.3,
+        "ruleCount": 1,
+        "scoredRuleCount": 1,
+        "unavailableReason": null,
+        "unavailableMessage": null,
+        "deductions": [
+          {
+            "metricId": "TEMPO_RATIO",
+            "label": "템포(백스윙:다운스윙)",
+            "verdict": "GOOD",
+            "verdictLabel": "양호",
+            "score": 100,
+            "deduction": 0,
+            "weight": 0.7,
+            "phaseDeduction": 0.0
+          }
+        ]
+      }
+    ],
     "topImprovements": [
       {
         "metricId": "SPINE_TILT_IMPACT",
-        "verdict": "NEEDS_WORK",
+        "phaseId": "IMPACT",
         "label": "임팩트 상체 기울기(축 기울기)",
+        "verdict": "NEEDS_WORK",
+        "verdictLabel": "개선 포인트",
+        "score": 39,
+        "deduction": 61,
         "feedback": "임팩트에서 상체가 타깃 쪽으로 넘어가 있습니다(상체 기울기 부족). 머리를 볼 뒤에 두고 트레일 어깨가 아래로 내려오는 느낌으로 쳐 보세요."
       },
       {
         "metricId": "PELVIS_SWAY_TOP",
-        "verdict": "CAUTION",
+        "phaseId": "TOP",
         "label": "탑 골반 좌우 이동(스웨이)",
+        "verdict": "CAUTION",
+        "verdictLabel": "확인해 볼 점",
+        "score": 82,
+        "deduction": 18,
         "feedback": "백스윙 탑에서 골반이 타깃 반대쪽으로 밀렸습니다(스웨이). 트레일 발 안쪽에 체중을 버티며 골반을 옆으로 밀지 말고 돌려 보세요."
       }
     ]
@@ -118,6 +299,7 @@
     {
       "metricId": "TEMPO_RATIO",
       "label": "템포(백스윙:다운스윙)",
+      "phaseId": "WHOLE_SWING",
       "timing": {
         "kind": "INTERVAL",
         "event": "IMPACT",
@@ -138,6 +320,10 @@
         "clubBasis": "IRON"
       },
       "verdict": "GOOD",
+      "verdictLabel": "양호",
+      "score": 100,
+      "deduction": 0,
+      "weight": 0.7,
       "deviation": null,
       "confidence": "MEDIUM",
       "evidenceLevel": "A",
@@ -150,6 +336,7 @@
     {
       "metricId": "SHOULDER_TILT_ADDRESS",
       "label": "어드레스 어깨 기울기",
+      "phaseId": "ADDRESS",
       "seriesId": "SHOULDER_TILT",
       "timing": {
         "kind": "AT_EVENT",
@@ -170,6 +357,10 @@
         "clubBasis": "IRON"
       },
       "verdict": "GOOD",
+      "verdictLabel": "양호",
+      "score": 100,
+      "deduction": 0,
+      "weight": 0.56,
       "deviation": null,
       "confidence": "MEDIUM",
       "evidenceLevel": "B",
@@ -183,6 +374,7 @@
     {
       "metricId": "HEAD_SWAY_TOP",
       "label": "백스윙 머리 좌우 이동",
+      "phaseId": "TOP",
       "seriesId": "HEAD_SWAY",
       "timing": {
         "kind": "CHANGE",
@@ -204,6 +396,10 @@
         "clubBasis": "ALL"
       },
       "verdict": "GOOD",
+      "verdictLabel": "양호",
+      "score": 100,
+      "deduction": 0,
+      "weight": 0.8,
       "deviation": null,
       "confidence": "HIGH",
       "evidenceLevel": "B",
@@ -216,6 +412,7 @@
     {
       "metricId": "HEAD_LIFT_TOP",
       "label": "백스윙 머리 상하 이동",
+      "phaseId": "TOP",
       "seriesId": "HEAD_LIFT",
       "timing": {
         "kind": "CHANGE",
@@ -237,6 +434,10 @@
         "clubBasis": "ALL"
       },
       "verdict": "GOOD",
+      "verdictLabel": "양호",
+      "score": 100,
+      "deduction": 0,
+      "weight": 0.8,
       "deviation": null,
       "confidence": "HIGH",
       "evidenceLevel": "B",
@@ -249,6 +450,7 @@
     {
       "metricId": "PELVIS_SWAY_TOP",
       "label": "탑 골반 좌우 이동(스웨이)",
+      "phaseId": "TOP",
       "seriesId": "PELVIS_SWAY",
       "timing": {
         "kind": "CHANGE",
@@ -270,6 +472,10 @@
         "clubBasis": "IRON"
       },
       "verdict": "CAUTION",
+      "verdictLabel": "확인해 볼 점",
+      "score": 82,
+      "deduction": 18,
+      "weight": 0.7,
       "deviation": "BELOW",
       "confidence": "MEDIUM",
       "evidenceLevel": "A",
@@ -283,6 +489,7 @@
     {
       "metricId": "PELVIS_SHIFT_IMPACT",
       "label": "임팩트 골반 타깃 쪽 이동(체중 이동 근사)",
+      "phaseId": "IMPACT",
       "seriesId": "PELVIS_SWAY",
       "timing": {
         "kind": "CHANGE",
@@ -290,7 +497,7 @@
         "baseEvent": "ADDRESS"
       },
       "frame": 198,
-      "value": 0.189,
+      "value": 0.19,
       "unit": "TORSO_LENGTH",
       "range": {
         "good": {
@@ -304,6 +511,10 @@
         "clubBasis": "IRON"
       },
       "verdict": "GOOD",
+      "verdictLabel": "양호",
+      "score": 100,
+      "deduction": 0,
+      "weight": 0.7,
       "deviation": null,
       "confidence": "MEDIUM",
       "evidenceLevel": "A",
@@ -319,6 +530,7 @@
     {
       "metricId": "SPINE_TILT_IMPACT",
       "label": "임팩트 상체 기울기(축 기울기)",
+      "phaseId": "IMPACT",
       "seriesId": "SPINE_SIDE_BEND",
       "timing": {
         "kind": "AT_EVENT",
@@ -339,6 +551,10 @@
         "clubBasis": "IRON"
       },
       "verdict": "NEEDS_WORK",
+      "verdictLabel": "개선 포인트",
+      "score": 39,
+      "deduction": 61,
+      "weight": 0.7,
       "deviation": "BELOW",
       "confidence": "MEDIUM",
       "evidenceLevel": "A",
@@ -352,6 +568,7 @@
     {
       "metricId": "FINISH_BALANCE",
       "label": "피니시 골반 위치(리드 발 쪽, 체중 근사)",
+      "phaseId": "FINISH",
       "seriesId": "PELVIS_STANCE_POSITION",
       "timing": {
         "kind": "AT_EVENT",
@@ -372,6 +589,10 @@
         "clubBasis": "ALL"
       },
       "verdict": "GOOD",
+      "verdictLabel": "양호",
+      "score": 100,
+      "deduction": 0,
+      "weight": 0.35,
       "deviation": null,
       "confidence": "MEDIUM",
       "evidenceLevel": "C",
@@ -384,6 +605,7 @@
     {
       "metricId": "LEAD_ARM_TOP",
       "label": "탑 리드 팔 각도",
+      "phaseId": "TOP",
       "seriesId": "LEAD_ARM_ANGLE",
       "timing": {
         "kind": "AT_EVENT",
@@ -394,6 +616,10 @@
       "unit": "DEGREE",
       "range": null,
       "verdict": "INFO",
+      "verdictLabel": "참고",
+      "score": null,
+      "deduction": null,
+      "weight": null,
       "deviation": null,
       "confidence": "LOW",
       "evidenceLevel": "C",

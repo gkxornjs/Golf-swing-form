@@ -1,6 +1,6 @@
 # AI 영역 → 다른 영역 요청 (1단계, 결정 003 반영)
 
-작성: AI 에이전트 / 갱신: 2026-12-24 / 기준 결정: [`docs/decisions/003-phase1-pm-decisions.md`](../../decisions/003-phase1-pm-decisions.md), [`004-rule-based-diagnosis.md`](../../decisions/004-rule-based-diagnosis.md)(6절)
+작성: AI 에이전트 / 갱신: 2026-12-28 / 기준 결정: [`docs/decisions/003-phase1-pm-decisions.md`](../../decisions/003-phase1-pm-decisions.md), [`004-rule-based-diagnosis.md`](../../decisions/004-rule-based-diagnosis.md)(6절), [`005-display-and-scoring.md`](../../decisions/005-display-and-scoring.md)(7절)
 AI 계약: [`ai/docs/pipeline.md`](../../../ai/docs/pipeline.md) v0.2, [`analysis-result.schema.json`](../../../contracts/messages/analysis-result.schema.json) 0.2.0(성공), [`analysis-error.schema.json`](../../../contracts/messages/analysis-error.schema.json) 0.2.0(실패, 신규), [`pose-sequence.md`](../../../contracts/pose/pose-sequence.md) 0.2.0
 
 > 처리 시간·메모리 수치는 **추정값**이다(실측 전). 2단계 로컬 CLI와 4단계 Lambda 측정 후 이 문서를 갱신한다.
@@ -178,6 +178,51 @@ AI 계약 0.3.0: [`contracts/rules/swing-metrics.md`](../../../contracts/rules/s
 - `swing-metrics.md` 판정 이름(GOOD/CAUTION/NEEDS_WORK)과 종합 점수 노출 여부(2.5) 확정.
 - AI `ai/` 코드는 이번에 수정하지 않았다. 다음 작업: 규칙 표·평가기·결과 작성기 0.3.0 구현(`ai/local-pipeline` 기반), FINISH 이벤트 보강.
 
+## 7. 결정 005 (표시 문구·점수 체계) — 2026-12-28
+
+AI 계약: [`swing-metrics.md`](../../../contracts/rules/swing-metrics.md)·[`swing-metrics.catalog.json`](../../../contracts/rules/swing-metrics.catalog.json)·[`swing-metrics.catalog.schema.json`](../../../contracts/rules/swing-metrics.catalog.schema.json) **0.2.0**, [`analysis-result.schema.json`](../../../contracts/messages/analysis-result.schema.json) **0.4.0**(+ 예시), [`pipeline.md`](../../../ai/docs/pipeline.md) v0.4(6.2). `analysis-error.schema.json`(0.3.0)·`pose-sequence.md`(0.3.1)·요청 메시지는 그대로다. **결과 0.4.0은 0.3.x와 호환되지 않는다**(0.x major.minor 규칙).
+
+### 7.0 AI 쪽에서 바뀐 것 (요약)
+| 항목 | 0.3.x / 규칙 0.1.x | 0.4.0 / 규칙 0.2.0 |
+|---|---|---|
+| 판정 표시 문구 | 문서마다 권장안이 달랐음("일반 범위"/"확인 필요" 등) | 카탈로그 `verdictLabels`가 원본: 양호 · 확인해 볼 점 · 개선 포인트 · 참고 · 측정 불가(005 D1). 결과 `checks[]`·`topImprovements[]`·`phaseScores[].deductions[]`에 `verdictLabel` 복사 |
+| 스윙 구간 | 없음 | 카탈로그 `phases[]` 7개(ADDRESS·TAKEAWAY·TOP·DOWNSWING·IMPACT·FINISH·WHOLE_SWING, 한글 이름·설명·가중치·이벤트 범위·미측정 사유), `metrics[].phaseId`. TAKEAWAY·DOWNSWING은 1차 측정 지표 없음 → 항상 점수 null(`NOT_MEASURED`) |
+| `checks[]` | 판정·피드백 | + `phaseId`, `verdictLabel`, `score`(0~100 정수, INFO·UNAVAILABLE은 null), `deduction`, `weight` (모두 필수, nullable) |
+| `summary.overallScore` | 선택, 규칙 통과율(0~100 실수) | **필수(nullable)·정수**, 구간 점수의 가중 평균(공식이 다름 — 0.1.x 점수와 비교 불가). + `overallUnavailableReason`·`overallUnavailableMessage` |
+| `summary.phaseScores[]` | 없음 | 7개 항상: `phaseId`, `label`, `score`(nullable), `weight`, `effectiveWeight`, `ruleCount`, `scoredRuleCount`, `unavailableReason`·`unavailableMessage`(nullable), `deductions[]`(규칙별 `score`·`deduction`·`weight`·`phaseDeduction`·판정) |
+| `topImprovements[]` | NEEDS_WORK 먼저 → 가중치×이탈도 | 감점 내림차순(→ NEEDS_WORK가 자연히 먼저), 항목에 `phaseId`·`verdictLabel`·`score`·`deduction` 추가 |
+| 실측 예시 | 종합 80(통과율) | 종합 **89**: 어드레스 100 · 백스윙 탑 95 · 임팩트 70 · 피니시 100 · 스윙 전체 100, 테이크어웨이·다운스윙 측정 불가. 크기(공백 없는 JSON) 약 11KB(이전 약 7KB) |
+
+`verdictLabel`을 결과에도 넣은 이유: (장점) 결과 JSON만으로 화면을 그릴 수 있고(목록·추이 API 포함, `label`·`feedback`도 이미 결과에 복사하는 방식과 일관), 저장 당시 문구가 보존된다. (단점) 문구가 카탈로그와 결과에 중복되고, 카탈로그 문구를 바꿔도 과거 결과 문구는 바뀌지 않는다(→ 의도된 동작으로 본다, `rulesVersion`으로 구분). 크기 증가는 항목당 수십 바이트.
+
+### 7.1 백엔드 영역에 요청
+
+| # | 우선 | 요청 | 이유 |
+|---|---|---|---|
+| BE-005-1 | **필수** | `openapi.yaml` 결과 사본 갱신: `DiagnosisCheck`에 필수 `phaseId`(enum 7개), `verdictLabel`(string), `score`·`deduction`(integer, nullable), `weight`(number, nullable). `DiagnosisSummary` 필수를 `overallScore`(integer, nullable)·`overallUnavailableReason`(enum `TOO_FEW_SCORED_RULES`·`LOW_PHASE_COVERAGE`, nullable)·`overallUnavailableMessage`(nullable)·`verdictCounts`·`phaseScores`(새 `PhaseScore` 7개)·`topImprovements`로, `topImprovements` 항목에 필수 `phaseId`·`verdictLabel`·`score`·`deduction`. 필드 정의는 AI 결과 스키마 `$defs/check`·`summary`·`phaseScore` 그대로 | AI 결과 0.4.0. 교차 점검에서 `[openapi↔ai] DiagnosisCheck 필드/required`, `DiagnosisSummary` 3건이 반영 대기 상태 |
+| BE-005-2 | **필수** | `openapi.yaml` `MetricCatalog` 필수에 `verdictLabels`·`phases`·`scoring`, `MetricDefinition` 필수에 `phaseId` 추가(새 스키마 `MetricPhase`·`MetricScoring`은 카탈로그 스키마 `$defs/phase`·`scoring` 그대로). `GET /api/v1/metrics`는 카탈로그 0.2.0 JSON을 그대로 응답(005 D3) | 카탈로그 0.2.0. 교차 점검 `[openapi↔ai] MetricCatalog/Definition/Source required` 반영 대기 |
+| BE-005-3 | **필수** | 결과 `schemaVersion` 지원 범위를 `0.3.x` → **`0.4.x`**(`erd.md` 결과 반영 검증 2곳, OpenAPI `DiagnosisResult.schemaVersion` 설명). 이미 저장된 0.3.x 결과는 읽기·표시만 하면 된다(새 필드 없음 → 구간 점수 카드 생략). 배포 순서: **백엔드 0.4.x 수용 → Lambda 0.4 배포**(반대 순서면 결과가 `RESULT_INVALID`로 실패 처리됨). 요청 메시지(0.3.x)와 `error.json`(0.3.0)은 바뀌지 않는다 | 0.x major.minor 규칙 |
+| BE-005-4 | **필수** | `overall_score` 컬럼을 정수(nullable)로 쓰고, **`rules_version` major.minor가 0.1인 결과(통과율)와 0.2 결과(구간 점수)를 같은 축에서 비교·정렬하지 않기**. 목록에서 0.1.x 결과 점수는 숨기거나 "이전 방식"으로 표시 권장. 저장된 `result_json`의 `checks[].value`·`range`로 0.2.0 점수를 다시 계산할 수는 있으나(공식이 결과만으로 재현되게 설계) 1차에서는 불필요 | 005 D2 점수 공식이 바뀜 |
+| BE-005-5 | 중간 | 결과 조회 응답에 `summary.phaseScores`를 그대로 싣기(화면 = 종합 → 구간 카드 → 규칙별 감점, 005 영향). 목록 응답 `summary`는 같은 객체를 써도 되고(항목당 약 3KB), 가볍게 하려면 `overallScore`·`verdictCounts`만 남기는 목록 전용 스키마로 — 백엔드 선택 | 응답 크기 |
+| BE-005-6 | 낮음 | 지표 추이 API(`MetricHistoryItem.check`)는 그대로 동작한다(새 필드가 함께 나감). 추이 화면에서 `score`를 그릴 때는 `rulesVersion` major.minor가 같은 항목끼리만 | 0.1.x 항목에는 `score`가 없음 |
+| BE-005-7 | 참고 | baseline 검증의 "결과 `schemaVersion` 0.3.0 이상" 조건은 그대로 유효(0.4.0 결과도 `pose.json` 보장) | — |
+
+### 7.2 클라우드 영역
+- 요청 없음. 처리 시간·메모리·저장량 영향 무시할 수준(점수 계산은 산술 수십 번, `result.json` +약 4KB).
+
+### 7.3 프론트 영역에 전달 (오케스트레이터 경유)
+- 결과 화면(005 영향): **종합 점수**(`summary.overallScore`; null이면 `overallUnavailableMessage`) → **구간 카드 7개**(`phaseScores[]` 순서, `label`, `score` 또는 "측정 불가" + `unavailableMessage`) → 카드 안 **규칙별 점수·감점**(`deductions[]`: `label`, `verdictLabel`, `score`, "−`deduction`점", 구간에서 깎인 몫 `phaseDeduction`) → 규칙 상세(`checks[]`: 값·범위 막대·`feedback`·출처).
+- 판정 배지 문구는 `verdictLabel`을 그대로 쓴다(하드코딩 금지 — 6.3의 "일반 범위/확인해 볼 점/개선 포인트" 권장안은 이것으로 대체). `INFO`("참고")는 점수 없이 흐리게, 구간 카드에 "점수 제외"로.
+- 첫 화면 개선 포인트: `topImprovements`(감점 큰 순, `phaseId`로 해당 구간 카드에 연결).
+- 안내 문구: "규칙 범위에 드는 정도를 나타낸 점수이며 실력 점수가 아닙니다. 2D 영상 기반 추정치라 체형·클럽·스타일에 따라 범위 밖이어도 좋은 스윙일 수 있습니다." 촬영 각도가 다르면 점수를 비교하지 않는다(FACE_ON ↔ DOWN_THE_LINE).
+- 구간 카드에서 영상으로 이동하려면 카탈로그 `phases[].eventRange`(이벤트 이름)와 결과 `swing.events`(프레임)를 맞춘다. 구간 설명은 카탈로그 `phases[].description`(`GET /metrics`).
+
+### 7.4 PM·오케스트레이터에 요청
+- **점수 계수·구간 가중치 확정**: 규칙 점수(CAUTION 100→60, NEEDS_WORK 60→0, 바닥 d = 2, 근거 C 바닥 60)와 구간 가중치(어드레스 15 · 테이크어웨이 10 · 백스윙 탑 20 · 다운스윙 15 · 임팩트 25 · 피니시 5 · 스윙 전체 10)는 AI 설계값이다(`swing-metrics.md` 2.5·2.6).
+- **구간 매핑 규칙**: 지표는 판정값을 읽는 시점의 구간에 속한다. 그래서 체중 이동 근사(`PELVIS_SHIFT_IMPACT`)·얼리 익스텐션(`PELVIS_THRUST_IMPACT`)은 다운스윙 동작의 결과지만 IMPACT에 있고 다운스윙 구간은 1차에서 점수가 없다. 다운스윙에 점수를 보이고 싶다면 두 지표를 DOWNSWING으로 옮기는 대안이 있다(이름에 "임팩트"가 들어 있어 이름도 바꿔야 함). AI 권장은 현행 유지.
+- **결과·실패 스키마 버전 줄**: `analysis-error.schema.json` 0.3.0의 `schemaVersion` 설명에 "analysis-result와 같은 버전 줄"이라는 문장이 남아 있다. 결과만 0.4.0으로 올렸으므로 (a) 다음 실패 스키마 변경 때 문장을 고치거나 (b) 내용 변경 없이 실패 스키마도 0.4.0으로 올릴지 결정 필요. AI 권장은 (a)(실패 소비자의 불필요한 버전 전환을 피함). 이번 작업에서는 실패 스키마를 고치지 않았다.
+- AI `ai/` 코드는 이번에 수정하지 않았다. 다음 작업: 카탈로그 0.2.0을 읽는 평가기·점수 계산(`pipeline.md` 6.2)과 결과 작성기 0.4.0 구현.
+
 ## 변경 이력
 
 | 날짜 | 내용 |
@@ -186,3 +231,4 @@ AI 계약 0.3.0: [`contracts/rules/swing-metrics.md`](../../../contracts/rules/s
 | 2026-12-21 | 결정 003 반영: 실패 `result.json` 주장과 `error.json` 제거 요청 철회, 처리 시작 알림 제안 철회, Lambda 시작값 수용, 클라우드·백엔드 요청 답변 표 정리, 남은 불일치(C1~C5)·새 요청(B-1~B-6) 추가 |
 | 2026-12-21 | **0.2.1 정합성 조정**(오케스트레이터): C1~C5·B-1~B-6 해결됨 표시, B-2를 통일 규칙 문장으로, 스위퍼 이름·값 `APP_ANALYSIS_TIMEOUT`=`PT120M`, `durationSec` 변환 서술 정정, 프론트 전달 사항에 API 필드 이름(`failure.errorCode`) 반영 |
 | 2026-12-24 | **0.3.0 — 결정 004 전환**(6절): 규칙 기반 진단 계약(`swing-metrics.md` 0.1.0) 신설, 결과·실패·포즈 계약 0.3.0, 백엔드(요청 `reference` → 선택 `baseline`, 결과 응답 진단 중심, 에러 코드 정리, 카탈로그 API 불필요 의견)·클라우드(`results/*/pose.json` 읽기 권한, `pose.json` 상시 저장, `references/` 축소)·프론트·PM 요청 |
+| 2026-12-28 | **결정 005 반영**(7절): 결과 0.4.0·규칙 0.2.0(한글 판정 문구 `verdictLabel`, 스윙 구간 7개, 규칙·구간·종합 점수) 요약, 백엔드 요청 BE-005-1~7(OpenAPI 결과·카탈로그 사본, 결과 0.4.x 수용과 배포 순서, 점수 비교 범위), 프론트 전달, PM 요청(점수 계수·구간 매핑·실패 스키마 버전 줄) |
