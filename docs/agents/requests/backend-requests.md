@@ -1,11 +1,121 @@
-# 백엔드 → 다른 영역 요청 (1단계, 0.2.0 갱신)
+# 백엔드 → 다른 영역 요청 (1단계, 0.4.0 갱신)
 
-- 작성: 백엔드 에이전트 / 갱신일: 2026-12-21
-- 기준 결정: [`docs/decisions/003-phase1-pm-decisions.md`](../../decisions/003-phase1-pm-decisions.md)
-- 근거 계약(모두 draft **0.2.0**): `contracts/api/openapi.yaml`, `contracts/db/erd.md`, `contracts/messages/analysis-request.schema.json`
+- 작성: 백엔드 에이전트 / 갱신일: 2026-12-28
+- 기준 결정: [`docs/decisions/003-phase1-pm-decisions.md`](../../decisions/003-phase1-pm-decisions.md), [`docs/decisions/004-rule-based-diagnosis.md`](../../decisions/004-rule-based-diagnosis.md), [`docs/decisions/005-display-and-scoring.md`](../../decisions/005-display-and-scoring.md)
+- 근거 계약(draft): `contracts/api/openapi.yaml` **0.4.0**, `contracts/db/erd.md` **0.4.0**, `contracts/messages/analysis-request.schema.json` 0.3.1(변경 없음)
 - 표시: **[필수]**(답이 없으면 백엔드 구현이 막힘) / **[확인]**(가정했으니 맞는지 확인) / **[제안]**
 
-0.1.0의 요청 중 결정 003과 다른 영역 초안으로 해결된 것은 맨 아래 "0.1.0 요청 처리 결과"에 정리했다.
+**최신은 바로 아래 "005 반영" 절이다.** 그다음 "004 전환" 절, 1~3절과 "0.2.1 정합성 조정"은 이전 시점의 기록이며, 충돌하면 위쪽(최신) 절이 우선한다.
+
+---
+
+## 005 반영 (0.4.0, 2026-12-28)
+
+AI 계약 결과 0.4.0·규칙(카탈로그) 0.2.0과 AI 요청 [`ai-requests.md` 7.1](ai-requests.md)(BE-005-1~7)을 반영했다.
+
+### 백엔드 계약 변경 요약
+
+| 계약 | 변경 |
+|---|---|
+| `openapi.yaml` 0.4.0 | 결과 사본을 AI 0.4.0과 필드·required·enum까지 일치: `DiagnosisCheck`(+`phaseId`·`verdictLabel`·`score`·`deduction`·`weight`), `DiagnosisSummary`(필수 6개, `overallScore` 정수 nullable), 새 `PhaseScore`·`PhaseDeduction`·`PhaseId`·`VerdictLabel`·`PhaseUnavailableReason`·`OverallUnavailableReason`, `TopImprovement`(+`phaseId`·`verdictLabel`·`score`·`deduction`). 카탈로그 사본: `MetricCatalog` 필수 +`verdictLabels`·`phases`·`scoring`(새 `VerdictLabels`·`MetricPhase`·`MetricScoring`), `MetricDefinition.phaseId`. 상단에 "결과 스키마 버전과 배포 순서"·"점수 비교 범위" 절. 목록 `summary` → 목록 전용 `AnalysisListSummary`, 항목에 `resultSchemaVersion`·`rulesVersion`·`rulesLine`. 목록·추이에 `rulesLine` 쿼리, 결과 조회·추이 항목에 `rulesLine`. `DiagnosisSummaryOrNull` 삭제. 예시는 AI 0.4.0 예시·카탈로그 0.2.0 값 |
+| `erd.md` 0.4.0 | 결과 반영 지원 범위 `0.4.x` + 전환기 `0.3.x`, 배포 순서. `analysis_result.rules_version`(NOT NULL) 추가, 설계 결정 8(점수 비교 범위·목록 쿼리). `overall_score`는 재도입 안 함(근거·재도입 시 규칙 명시). 추이 쿼리에 `rulesLine` 필터 |
+| `analysis-request.schema.json` | 변경 없음(0.3.1). 요청 메시지는 005의 영향을 받지 않는다 |
+
+### AI 요청(BE-005) 처리 결과
+
+| # | 처리 | 내용 |
+|---|---|---|
+| BE-005-1 | 반영 | 위 결과 사본. 교차 점검 `[openapi↔ai]` DiagnosisCheck·DiagnosisSummary·PhaseScore·PhaseDeduction·TopImprovement 필드·required·enum 일치, AI 0.4.0 예시가 `DiagnosisResult`에 통과. 결과 조회 예시 = AI 예시(체크 9개 중 3개) |
+| BE-005-2 | 반영 | `MetricCatalog`·`MetricDefinition`·`MetricPhase`·`MetricScoring`·`VerdictLabels` = 카탈로그 스키마 0.2.0 required. `catalog.json` 0.2.0이 `MetricCatalog`에 통과. `GET /metrics`는 파일 그대로 응답(변경 없음) |
+| BE-005-3 | 반영 + 보완 | 지원 범위 `0.4.x`. **보완**: 전환기 동안 `0.3.x`도 계속 받는다 — 백엔드를 먼저 배포한 뒤 Lambda 0.4가 나가기 전까지, 그리고 큐에 남은 0.3 요청의 재시도(최악 90분) 결과가 `RESULT_INVALID`가 되지 않게 하기 위해서다. Lambda 0.4 배포 후 큐가 비면 다음 백엔드 버전에서 뺀다. 배포 순서 "백엔드 → Lambda"를 openapi 상단·erd 결과 반영 5에 명시 |
+| BE-005-4 | 반영(방식 변경) | `overall_score` 컬럼은 0.3.0에서 이미 삭제했고, 점수 정렬·필터 API가 없어 다시 두지 않는다. 대신 `rules_version` 컬럼 + API `rulesLine`(major.minor) 필터·표시로 비교 범위를 나눈다. 목록 요약은 `scoreScheme`을 붙여 규칙 0.1.x(`LEGACY_PASS_RATE`)의 점수를 **내보내지 않는다**(`overallScore: null`, `phaseScores: []`). 점수 정렬 API 없음. 재도입 시 규칙은 erd 설계 결정 3에 적었다 |
+| BE-005-5 | 반영 | 결과 조회는 `summary` 전체(구간 점수·감점 포함) 그대로. 목록은 전용 `AnalysisListSummary` = 종합 점수·사유·`verdictCounts`·구간 점수 요약(`phaseId`·`label`·`score`·`unavailableReason`)만. `checks`·`deductions`·`topImprovements` 제외 → AI 예시 기준 약 0.8KB(전체 `summary` 약 4KB) |
+| BE-005-6 | 반영 | 추이 응답은 그대로 `check` 전달(새 필드 포함). 항목에 `rulesLine`, `rulesLine` 쿼리 추가. 명세에 "`check.score` 추이는 같은 `rulesLine`끼리만, `check.value`는 구분 표시" 명시 |
+| BE-005-7 | 확인 | baseline 검증 "결과 `schemaVersion` 0.3.0 이상" 유지(0.4.x 포함). 문구에 0.4.x 포함을 덧붙임 |
+
+### 판단 기록
+- **목록에서 이전 방식 점수를 숨김(`null`)으로 택한 이유**: "이전 방식" 라벨만 붙이고 값을 내보내면 화면이 실수로 같은 축에 그릴 수 있다. 값이 필요하면 결과 조회 API의 원문(`result.summary.overallScore`)에 남아 있다.
+- **`rules_version`을 컬럼으로 둔 이유**: 진단 값이 아니라 결과 메타데이터(`result_schema_version`과 같은 성격)이고 필터 조건이 되었다. AI 결과 0.3·0.4 모두 `pipeline.rulesVersion`이 필수라 구조 변화에 묶이지 않는다.
+- **점수 계산은 백엔드가 하지 않는다**: 목록 요약도 AI가 계산한 값을 골라 담기만 한다. 0.1.x 결과를 0.2.0 공식으로 다시 계산하는 것은 1차 범위 밖(AI 의견과 같음).
+
+### 5.1 AI 영역
+
+| # | 우선 | 요청 | 이유 |
+|---|---|---|---|
+| 005-A1 | [확인] | 결과 0.4.x 동안 `pipeline.rulesVersion`이 필수이고 `x.y.z` 형식이며 카탈로그 `catalogVersion`과 같은 줄을 유지하는가. 규칙 major.minor를 올릴 때(0.3 등) 점수 공식이 바뀌는지 변경 이력에 적어 달라 | 백엔드가 `rules_version`(NOT NULL)에 저장하고 `scoreScheme` 매핑을 rulesLine으로 정한다. 새 rulesLine은 백엔드 매핑 추가가 필요 |
+| 005-A2 | [확인] | Lambda 0.4 배포 전까지 0.3.x 결과를 내는 Lambda가 계속 동작해도 되는가(백엔드는 두 버전을 모두 받음) | 배포 순서 BE-005-3 |
+| 005-A3 | [제안] | `summary.phaseScores`의 `phaseId`·`label`·`score`·`unavailableReason`은 목록 API가 골라 쓰는 필드다. 이름·의미를 바꿀 때는 목록 영향도 함께 적어 달라 | 목록 전용 투영(BE-005-5) |
+
+### 5.2 클라우드 영역
+
+| # | 우선 | 요청 | 이유 |
+|---|---|---|---|
+| 005-C1 | [확인] | 배포 순서 "백엔드(0.4.x 수용) → Lambda 0.4"를 배포 절차(4단계 배포 스크립트·체크리스트)에 넣어 달라. 리소스·권한 변경은 없다 | 반대 순서면 결과가 `RESULT_INVALID` |
+
+### 5.3 프론트 영역 (오케스트레이터 경유)
+
+- 결과 화면: `result.summary.overallScore`(null이면 `overallUnavailableMessage`) → `phaseScores[]` 카드 7개 → 카드 안 `deductions[]` → `checks[]`. 판정 배지 문구는 `verdictLabel`(하드코딩 금지). AI 7.3 전달 사항과 같다.
+- 결과 `resultSchemaVersion`이 0.3.x면 구간 카드가 없고 점수는 이전 방식이다 → 구간 카드 생략, 점수 숨김 또는 "이전 방식".
+- 목록: `summary`는 목록 전용(`AnalysisListSummary`) — `topImprovements`가 빠졌다(0.3.x 목록에는 있었음). 첫 화면 개선 포인트는 결과 조회 API에서. `summary.scoreScheme`이 `PHASE_WEIGHTED`가 아니면 점수 자리에 "이전 방식"을 보여 준다.
+- 점수 비교·추이: 항목의 `rulesLine`이 다르면 같은 축에 그리지 않는다. 점수 추이는 `GET /metrics/{metricId}/history?rulesLine=0.2&cameraView=...`처럼 거른다. 목록에서 점수끼리 비교하는 화면이 있으면 `GET /analyses?rulesLine=...`.
+
+### 5.4 PM·오케스트레이터에 요청
+- `contracts/README.md` 표: `api/openapi.yaml`·`db/erd.md` 버전을 **0.4.0**으로(`analysis-request.schema.json`은 0.3.1 그대로). README는 공용 색인이라 백엔드가 고치지 않았다(교차 점검 `[readme]` 2건이 이 갱신을 기다림).
+- 전환기 `0.3.x` 수용을 언제 뺄지(Lambda 0.4 배포 확인 후 다음 백엔드 PR)는 구현 단계에서 PR로 올린다.
+
+---
+
+## 004 전환 (0.3.0, 2026-12-24)
+
+### 백엔드 계약 변경 요약
+
+| 계약 | 변경 |
+|---|---|
+| `openapi.yaml` 0.3.0 | `/pro-golfers*` 삭제. `cameraView`·`clubType`·`handedness`를 업로드 URL 요청 → **분석 요청 본문**으로 이동, 선택 `baselineAnalysisId` + 422 `BASELINE_NOT_FOUND`/`BASELINE_NOT_COMPLETED`/`BASELINE_VIEW_MISMATCH`/`BASELINE_POSE_UNAVAILABLE`. 결과 조회는 `result`(result.json 원문) + `detail`(detail.json URL) + `videoAvailable`/`userVideo`, `referenceVideo`·`proGolfer` 삭제. 목록 `summary`(그대로 전달)·필터 `cameraView`/`clubType`. 신규 `GET /metrics`, `GET /metrics/{metricId}/history`(+ `404 METRIC_NOT_FOUND`) |
+| `erd.md` 0.3.0 | `pro_golfer`·`reference_swing` 삭제(끝 "보류된 설계" 절에 재도입 방법). 분석 설정 3개를 `analysis_job`으로 이동, `baseline_analysis_id` 자기 참조 FK. `overall_score` 삭제, 비정규화 컬럼 없음(근거·재도입 조건 명시). 추이는 JSONB 조회. 결과 지원 버전 `0.3.x` |
+| `analysis-request.schema.json` 0.3.0 | `referenceSwingId`·`proGolferId`·`reference`·`handedness.reference` 삭제. 선택 `baseline{analysisId, bucket, key = results/{baselineAnalysisId}/pose.json}`. `handedness` 필수(`{user}`). `output`·`video`·`requestedAt` 유지 |
+
+유지(결정 003): `X-Origin-Verify` → `X-API-Key` 검사, 결과 큐 롱 폴링·멱등·`result.json` 우선 규칙, 스위퍼(PROCESSING 120분 / PENDING 10분), 업로드 상한 200MiB·15초(Lambda), 상태 의미(`PROCESSING` = SQS 발행).
+
+### 판단 기록
+- **`GET /metrics` 둠.** 프론트가 지표 설명·기준 범위·출처를 보여 줘야 하고(결정 004 D1 "출처 명시"), 카탈로그를 프론트 번들에 복사하면 Lambda와 버전이 어긋나도 알 수 없다. 백엔드는 AI 카탈로그 파일을 빌드 시 리소스로 복사해 그대로 응답만 한다(DB·S3 없음, ETag 캐시). 결과 판정의 기준은 결과 `checks[]`에 담긴 범위라는 점을 명세에 적었다.
+- **`GET /metrics/{metricId}/history` 둠, 테이블은 안 둠.** "성장 추적"은 결정 004의 핵심 가치(무엇을 고칠지 → 고쳐졌는지)라 1차에 필요하다. 다만 1인·수백 건이라 `result_json`의 `checks[]`를 JSONB 경로 조회로 꺼낸다(PostgreSQL 16에서 쿼리·인덱스 실측 확인). 지표 값 테이블은 AI 구조에 DB를 묶으므로 두지 않는다.
+- **비정규화 컬럼 없음.** 목록은 `summary`를 그대로 전달. AI 요약 구조가 확정되지 않았고 정렬·필터 요구가 없다(erd.md 설계 결정 3).
+- **분석 설정을 분석 요청으로 이동.** 적용 지표가 `cameraView`에 따라 달라지므로, 각도를 잘못 골랐을 때 재업로드 없이 다시 진단할 수 있어야 한다.
+
+### 4.1 AI 영역
+
+| # | 우선 | 요청 | 이유 |
+|---|---|---|---|
+| 004-A1 | **[필수]** | 지표 카탈로그의 **기계 판독용 JSON**을 `contracts/rules/swing-metrics.json`(이름은 AI가 정해도 됨, 알려 달라)으로 함께 제공해 달라. 최상위 `catalogVersion`(문자열)과 `metrics[]`, 각 항목에 유일한 `metricId`만 있으면 나머지 구조(이름·설명·적용 `cameraView`·단위·클럽별 범위·출처·주의 문구)는 AI 자유. `swing-metrics.md`와 같은 내용을 유지 | 백엔드가 빌드 시 리소스로 복사해 `GET /metrics`로 그대로 제공. md는 서버가 읽을 수 없음 |
+| 004-A2 | **[필수]** | `analysis-result.schema.json` 0.3.0: `checks[]` 각 항목에 카탈로그와 같은 **`metricId`**(문자열, 패턴 `^[A-Za-z0-9_.-]{1,64}$` 안), **한 결과 안에서 유일**. `summary`는 객체, `checks`는 배열로 고정 | 추이 API가 `checks[].metricId`로만 필터하고 항목을 그대로 전달. 목록 API는 `summary` 객체를 그대로 전달 |
+| 004-A3 | **[필수]** | 성공 시 `{output.prefix}pose.json`(사용자 포즈 시퀀스, `contracts/pose/` 형식)을 **항상** 쓰고, `result.json`보다 먼저 써 달라 | 다음 분석의 baseline 키가 `results/{baselineAnalysisId}/pose.json`로 고정됨. 백엔드는 요청 시 이 파일을 `HeadObject`로 확인(없으면 `422 BASELINE_POSE_UNAVAILABLE`) |
+| 004-A4 | [제안] | `baseline`을 읽지 못하면(삭제·형식 오류·각도 불일치) 분석 전체를 실패시키지 말고 **진단은 끝내고** `baselineComparison`을 빼고 경고(예: `BASELINE_UNAVAILABLE`)를 붙여 달라. `clubType`·`handedness`가 baseline과 다를 때의 경고 코드(예: `BASELINE_CLUB_TYPE_MISMATCH`)도 정의 | baseline은 덤 기능(D4). 백엔드는 클럽·손잡이 불일치를 허용하고 발행함 |
+| 004-A5 | **[필수]** | 메시지 0.3.0 지원: 지원 범위 `0.3.x`, `reference`·`referenceSwingId`·`proGolferId`·`handedness.reference` 없음(0.2.x 메시지는 `INVALID_REQUEST`), `baseline` 선택, `cameraView`·`clubType`은 지표·범위 선택 입력 | 메시지 스키마 0.3.0 |
+| 004-A6 | [확인] | `result.json` 0.3.0에서도 `schemaVersion`, `analysisId`, `status`(const `COMPLETED`), `detailRef.key`(같은 prefix 아래)는 그대로 유지되는가 | 백엔드가 해석하는 필드는 이것과 A2뿐. 지원 버전 `0.3.x`만 받고 0.2.x 결과는 `RESULT_INVALID` |
+| 004-A7 | [확인] | 각 `checks[]` 항목이 **판정에 쓴 기준 범위와 카탈로그 버전**을 함께 담는가(결정 004 D1 "측정값 + 일반 범위 + 판정 + 신뢰도 + 피드백") | 프론트가 결과를 카탈로그 버전과 무관하게 표시. 추이 화면에서 범위가 바뀐 시점을 구분 |
+| 004-A8 | [확인] | `analysis-error.schema.json`의 `errorCode`에서 `REFERENCE_NOT_FOUND`·`REFERENCE_INVALID`·`CAMERA_VIEW_MISMATCH`를 정리(삭제·`BASELINE_*`로 변경)한다면 알려 달라 | 백엔드는 0.3.0부터 AI 코드를 enum으로 고정하지 않고(DB CHECK 없음, OpenAPI 문자열) `x-ai-codes` 참고 목록만 갱신 |
+| 004-A9 | [확인] | `detail.json`(`detailRef`)에 스켈레톤 오버레이용 프레임별 키포인트가 계속 들어가는가 | 결과 조회가 `detail` presigned URL을 오버레이용으로 안내 |
+
+### 4.2 클라우드 영역
+
+| # | 우선 | 요청 | 이유 |
+|---|---|---|---|
+| 004-C1 | **[필수]** | Lambda 역할에 **`s3:GetObject` on `{media}/results/*/pose.json`**(또는 `results/*`) 추가 | baseline 포즈 시퀀스 읽기(D4, 결정 004 영향 "이전 분석 포즈 시퀀스 읽기 권한") |
+| 004-C2 | **[필수]** | `s3-keys.md` 2절에 `results/{analysisId}/pose.json`을 정식 키로(작성 Lambda, 성공 시 `result.json`보다 먼저, 이벤트 없음, 보관 — 다른 분석의 baseline). 7절 이벤트 suffix(`result.json`·`error.json`)는 그대로 | 메시지 `baseline.key` 규칙 |
+| 004-C3 | [확인] | EC2 역할의 `s3:GetObject on results/*` + `s3:ListBucket`(prefix 조건 `results/*` 포함)이 유지되는가 | 백엔드가 baseline `pose.json` `HeadObject`. ListBucket이 없으면 없는 객체가 403이 되어 404와 구분 불가 |
+| 004-C4 | [제안] | `references/` 관련 권한(EC2 `ReferencesRead`, Lambda `references/*` 읽기)과 s3-keys.md 4절 "프로 영상 재생" presign 행은 1차에서 쓰지 않으므로 제거하거나 "보류"로 표시 | 최소 권한. 1차 백엔드는 `references/`에 접근하지 않음 |
+
+### 4.3 프론트 영역
+
+| # | 우선 | 요청 |
+|---|---|---|
+| 004-F1 | 필수 | 프로 선택 화면과 `/pro-golfers` 호출 제거. `POST /videos/upload-url`은 `fileName`, `contentType`, `contentLength`만. 촬영 각도·클럽·타석 방향은 업로드 후 **`POST /videos/{videoId}/analyses` 본문**으로 보낸다(`handedness` 생략 시 RIGHT) |
+| 004-F2 | 필수 | 결과 화면: `GET /analyses/{id}/result`의 `result`(result.json 원문 — 필드는 AI `analysis-result.schema.json` 0.3.x)에서 `summary`·`checks[]`·`warnings`·(선택)`baselineComparison`을 렌더. 스켈레톤 오버레이는 `detail.url`(10분, 직접 `fetch`). `videoAvailable: false`면 원본 삭제 안내. 체형·클럽·스타일에 따라 다를 수 있다는 안내(결정 004 D1) |
+| 004-F3 | 필수 | 이전 내 스윙과 비교(선택): 후보는 `GET /analyses?status=COMPLETED&cameraView={이번 각도}`. 422 `BASELINE_NOT_FOUND`·`BASELINE_NOT_COMPLETED`·`BASELINE_VIEW_MISMATCH`·`BASELINE_POSE_UNAVAILABLE`은 `detail` 메시지 표시 후 baseline 없이 다시 요청하도록 안내. 화면 노출 여부는 프론트 단계에서 결정(D4) |
+| 004-F4 | 필수 | 지표 설명: `GET /metrics`(ETag 지원, 앱 시작 시 1회 + 캐시). 판정 범위는 결과 `checks[]` 쪽 값을 우선 표시하고 카탈로그는 설명·출처용 |
+| 004-F5 | 선택 | 성장 추적: `GET /metrics/{metricId}/history?clubType=&cameraView=&limit=` — `completedAt` 오름차순, `items[].check`는 checks[] 항목 그대로 |
+| 004-F6 | 확인 | 0.2.x → 0.3.0 필드 변경: 상태·목록·결과의 `referenceSwingId`·`proGolferId`·`proGolfer`·`referenceVideo`·`overallScore` 삭제, `cameraView`·`clubType`·`handedness`·`baselineAnalysisId` 추가, 결과 `summary`·`warnings` → `result.summary`·`result.warnings`, 목록 `summary`·`failure` 추가. `failure.errorCode`는 이제 enum이 아니므로 모르는 값은 `message`로 표시 |
 
 ---
 

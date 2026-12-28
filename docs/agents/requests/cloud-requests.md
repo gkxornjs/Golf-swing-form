@@ -157,3 +157,22 @@
 | 스위퍼(B26) | 값 **120분**, 이름 `APP_ANALYSIS_TIMEOUT`, 형식 ISO-8601(`PT120M`)로 architecture.md·erd.md·openapi.yaml 통일 |
 | 결과 우선순위(B8) | `result.json`(COMPLETED)이 항상 우선. 이미 FAILED여도 result.json이 오면 COMPLETED로 덮어쓴다. COMPLETED인 작업에 error.json이 와도 무시 |
 | SPA 라우팅(F6, 백엔드 C3) | 배포 단위 사용자 지정 오류 응답 제거 → 기본 동작 전용 CloudFront Function `golf-spa-rewrite` |
+
+---
+
+## 8. 결정 004 전환 처리 내역 (오케스트레이터 대리, 2026-12-24)
+
+클라우드 계약을 **0.3.0**으로 올렸다: [`s3-keys.md`](../../../contracts/storage/s3-keys.md) 0.3.0, [`architecture.md`](../../../contracts/infra/architecture.md) 0.3.0. 근거 [004](../../decisions/004-rule-based-diagnosis.md).
+
+| 요청 | 출처 | 처리 | 반영 위치 |
+|---|---|---|---|
+| Lambda `s3:GetObject` on `{media}/results/*/pose.json` | 백엔드 004-C1, AI CL-004-1 | **반영**. 새 Sid `ReadBaselinePose`(그 밖의 `results/*` 읽기는 주지 않음). "Lambda는 `results/*`를 쓸 수만 있다" 문구를 "`results/` 아래 읽기는 `pose.json`만"으로 갱신 | architecture.md 4·5.2 |
+| `results/{analysisId}/pose.json` 정식 키(성공 시 항상, 이벤트 없음, 보관) | 백엔드 004-C2, AI CL-004-2 | **반영**. 성공 쓰기 순서 `pose.json` → `detail.json` → `result.json`, 실패는 `error.json`만. 부속 파일 예약 이름에 `pose`·`detail` 추가 | s3-keys.md 2절 |
+| EC2 `GetObject on results/*` + `ListBucket` 유지(baseline `HeadObject`) | 백엔드 004-C3 | **유지 확인**. `HeadObject`는 별도 Action 없이 `s3:GetObject`로 허용되므로 `ResultsRead`로 충분, 없는 키는 조건 없는 `MediaList` 덕분에 404 → `422 BASELINE_POSE_UNAVAILABLE` | architecture.md 5.1, s3-keys.md 4절 |
+| `references/` 권한·presign 제거 또는 보류 표시 | 백엔드 004-C4, AI CL-004-3 | **반영(보류 표시 + 1차 IAM에서 제거)**: EC2 `ReferencesRead`, Lambda `ReadInputs`의 `references/*`, 브라우저 `references/*/source.*` presigned GET("프로 영상 재생" 행), PM 업로드. 재도입용 목록은 architecture.md 5.7 | architecture.md 4·5.1·5.2·5.5·5.7, s3-keys.md 2·3·4·6절 |
+| 메시지 검사 `reference.bucket` → `baseline.bucket` | AI CL-004-4 | **반영** | architecture.md 5.2 |
+| 처리 시간·저장량 영향 | AI CL-004-5 | 확인. 분석당 `pose.json` 50~250KB 추가, 비용 영향 없음 | s3-keys.md 6절 |
+| 결과 큐 이벤트 suffix | (점검) | **유지**: `result.json`·`error.json`만. `pose.json`·`detail.json`은 이벤트 대상 아님을 명시 | s3-keys.md 7절 |
+
+- 남은 것: `infra/docs/free-tier-budget.md` 6절 백업 목록의 `references/`는 보류 상태라 1차에는 빈 prefix다(문서는 그대로 둠, 클라우드 에이전트가 다음 작업 때 정리).
+- 클라우드 에이전트 확인 요청: 4단계 실측 항목에 "Lambda가 없는 `results/{id}/pose.json`을 GET하면 403이 아니라 404(`NoSuchKey`)를 받는지"를 추가해 달라(`MediaList` 조건 없음 전제).

@@ -1,0 +1,22 @@
+# Tests: embedded PostgreSQL 16 (zonky) replaces the DataSource; local filesystem/in-memory infra.
+spring:
+  datasource:
+    url: jdbc:postgresql://localhost:5432/replaced-by-embedded-database
+    username: unused
+    password: unused
+
+app:
+  api-key: test-api-key
+  origin-verify-secret: test-origin-secret
+  s3:
+    bucket: golf-media-test
+  infra-mode: local
+  result-consumer:
+    enabled: false
+  scheduling:
+    enabled: false
+  local:
+    storage-dir: ${java.io.tmpdir}/golf-test-s3/${random.uuid}
+    public-base-url: http://localhost:8080
+    auto-result: NONE
+    auto-result-delay: PT0S

@@ -6,7 +6,7 @@
 |---|---|---|---|
 | 프론트 | [frontend.md](frontend.md) | `frontend/` | — (API 요구사항만 제안) |
 | 백엔드 | [backend.md](backend.md) | `backend/` | `contracts/api/`, `contracts/db/`, `contracts/messages/analysis-request.*` |
-| AI | [ai.md](ai.md) | `ai/` | `contracts/messages/analysis-result.*`, `contracts/pose/` |
+| AI | [ai.md](ai.md) | `ai/` | `contracts/messages/analysis-result.*`, `contracts/messages/analysis-error.*`, `contracts/pose/`, `contracts/rules/` |
 | 클라우드/배포 | [cloud.md](cloud.md) | `infra/` | `contracts/storage/`, `contracts/infra/` |
 
 PM(레포 주인)은 모든 계약 PR을 승인하고, 영역 간 충돌을 최종 결정한다. 오케스트레이터(Claude)는 에이전트를 띄우고, 결과를 모아 PR을 만들고, 어긋난 부분을 PM에게 보고한다.
@@ -23,7 +23,7 @@ PM(레포 주인)은 모든 계약 PR을 승인하고, 영역 간 충돌을 최�
 | 단계 | 참여 에이전트 | 산출물 | 완료 조건 |
 |---|---|---|---|
 | 1. 계약 확정 | 백엔드, AI, 클라우드 | API 명세, DB 스키마, SQS 메시지·결과 JSON 스키마, S3 키 규칙, 인프라 구성도 | 계약 파일 전부 `approved` |
-| 2. AI 파이프라인 로컬 검증 | AI | 프로 영상 1개 + 내 영상 1개로 DTW 비교 결과 | 결과가 계약 스키마를 만족하고 의미 있는 차이를 보여줌 |
+| 2. AI 파이프라인 로컬 검증 | AI | 내 영상으로 규칙 기반 진단 결과(+ 선택: 이전 내 영상과 DTW 비교) — 결정 004 | 결과가 계약 스키마를 만족하고 판정·피드백이 영상과 맞음 |
 | 3. 백엔드·프론트 로컬 연동 | 백엔드, 프론트 | API 서버, 화면, 로컬 목업(SQS·S3 대체) | 업로드 → 분석중 → 결과 화면까지 로컬에서 동작 |
 | 4. AWS 배포 | 클라우드 (+ 각 영역 지원) | IaC, CI/CD, 배포 가이드 | 실제 AWS에서 전체 흐름 동작 |
 

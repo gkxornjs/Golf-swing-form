@@ -1,5 +1,7 @@
 # ai — 스윙 포즈 추출·비교 파이프라인 (2단계: 로컬 CLI)
 
+> ⚠️ **현재 상태**: 이 코드는 계약 **0.2.x(프로 스윙 비교)** 기준 1차 구현입니다. 결정 004·005의 규칙 평가·구간별 점수(결과 스키마 0.4.0)는 다음 작업에서 반영합니다. 포즈 추출·스윙 구간 검출·지표 계산은 그대로 재사용됩니다.
+
 담당: AI 에이전트 ([docs/agents/ai.md](../docs/agents/ai.md)) · 설계: [docs/pipeline.md](docs/pipeline.md) · 계약: [`contracts/pose/pose-sequence.md`](../contracts/pose/pose-sequence.md), [`analysis-result.schema.json`](../contracts/messages/analysis-result.schema.json), [`analysis-error.schema.json`](../contracts/messages/analysis-error.schema.json)
 
 AWS 없이 로컬에서 `영상 → pose.json → DTW 비교 → result.json/detail.json(또는 error.json)`까지 돌린다. Lambda 핸들러·Dockerfile은 4단계에서 이 패키지를 감싸서 만든다.

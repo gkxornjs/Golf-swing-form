@@ -1,29 +1,32 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://golf-swing-form/contracts/messages/analysis-result.schema.json",
-  "$comment": "status: draft | owner: ai | version: 0.2.0 | 성공 전용. 루트 = 요약 결과 result.json, 키 = 요청 메시지 output.prefix + 'result.json' (= results/{analysisId}/result.json). 프레임별 상세는 $defs/analysisDetail 형식으로 output.prefix + 'detail.json'에 먼저 쓰고 루트의 detailRef가 가리킨다. result.json은 항상 마지막에 쓴다(생성 = 완료 이벤트). 처리된 실패는 이 파일이 아니라 analysis-error.schema.json 형식의 error.json으로 쓴다(결정 003 D2). 프레임 인덱스는 contracts/pose/pose-sequence.md의 샘플링 후 0-based 인덱스. 근거: ai/docs/pipeline.md | 변경 이력: 0.1.0(2026-12-01) 초안(성공·실패 공용, status COMPLETED|FAILED + error) → 0.2.0(2026-12-21) 결정 003 반영: 성공 전용으로 정리(status const COMPLETED, summary·detailRef 필수, error·allOf·errorCode 제거 → analysis-error.schema.json으로 이동), 키를 output.prefix 기준으로 명시, UUID 패턴 소문자로 통일, completedAt UTC(Z) 패턴 추가.",
+  "$comment": "status: draft | owner: ai | version: 0.4.0 | 성공 전용. 루트 = 요약 결과 result.json, 키 = 요청 메시지 output.prefix + 'result.json' (= results/{analysisId}/result.json). 저장 순서: pose.json → detail.json → result.json(항상 마지막, 생성 = 완료 이벤트). 프레임별 상세는 $defs/analysisDetail 형식의 detail.json, 사용자 포즈 시퀀스는 contracts/pose/pose-sequence.md 형식의 pose.json. 처리된 실패는 analysis-error.schema.json 형식의 error.json(결정 003 D2). 진단 규칙(metricId, 범위, 판정, 피드백)은 contracts/rules/swing-metrics.catalog.json(기계용 원본, 사람용 설명 swing-metrics.md), 버전은 pipeline.rulesVersion(= catalogVersion). 프레임 인덱스는 pose-sequence.md의 샘플링 후 0-based 인덱스. 근거: ai/docs/pipeline.md, 결정 004·005 | 변경 이력: 0.1.0(2026-12-01) 초안 → 0.2.0(2026-12-21) 결정 003 반영: 성공 전용, summary·detailRef 필수, 실패는 analysis-error로 분리 → 0.3.0(2026-12-24) 결정 004 반영(호환 안 됨): 프로 비교 중심에서 규칙 기반 진단 중심으로 재설계. referenceSwingId·proGolferId·summary.metrics/highlights/handPath·orientation.referenceHandedness 제거, handedness{value,assumed}·swing{events,phases,tempo,poseQuality}·checks[]·summary{overallScore(선택),verdictCounts,topImprovements}·pipeline.rulesVersion 추가, 이전 내 스윙 비교는 선택 baselineComparison(0.2.0 DTW 비교 구조 재사용), 기준 관련 실패 코드는 결과 경고 BASELINE_*로 이동, 단위 RATIO 추가, 시계열 id를 seriesId로 분리(HEAD_LIFT, PELVIS_STANCE_POSITION 추가). detail.json: user·reference·referenceOverlay·alignment를 평탄화(video·timeSec·landmarks·visibility·events) 하고 프로 정렬 데이터는 선택 baseline으로, 판정 보조선 checkOverlays(선택) 추가. → 0.3.1(2026-12-24) 정합성 조정(오케스트레이터, 호환됨): checks[].metricId가 한 결과 안에서 유일하다는 제약을 checks 설명에 명시(백엔드 요청 004-A2, 추이 API가 metricId로 항목 하나를 고름), poseRef를 필수로(0.3.x 결과 = pose.json 보장, 백엔드 baseline 검증 근거), rulesVersion = swing-metrics.catalog.json catalogVersion이며 major.minor가 다르면 비교하지 않음, check.range·label·feedback의 출처를 카탈로그 JSON으로, baseline 두 층 검증(백엔드 422 사전 검증 + Lambda 경고) 문장 추가, 예시 FINISH_BALANCE label을 카탈로그와 일치(\"피니시 골반 위치(리드 발 쪽, 체중 근사)\"), 예시 schemaVersion 0.3.1·rulesVersion 0.1.1. → 0.4.0(2026-12-28) 결정 005 반영(0.3.x와 호환 안 됨, rulesVersion 0.2.x와 짝): 점수 체계 = 규칙 점수(0~100, 연속) → 구간 점수 → 종합 점수(swing-metrics.md 2.5). checks[]에 phaseId·verdictLabel·score·deduction·weight 필수 추가. summary.overallScore 필수(nullable, 0.1.x 통과율과 다른 공식, 정수)·overallUnavailableReason·overallUnavailableMessage·phaseScores[](7개 구간: 점수·가중치·측정 불가 사유·규칙별 감점) 추가, topImprovements[]에 phaseId·verdictLabel·score·deduction 필수 추가(정렬 = 감점 내림차순). $defs/phaseId(점수 구간 7개, swing.phases[].phase와 다른 목록)·phaseScore 추가. 한글 판정 표시 문구 verdictLabel을 결과에 복사(결정 005 D1: 카탈로그 없이 표시 가능, 저장 당시 문구 보존). 예시를 사용자 실측값으로 재계산(종합 89).",
   "title": "AnalysisResult",
-  "description": "스윙 분석 성공 결과 요약(status는 항상 COMPLETED). 실패는 contracts/messages/analysis-error.schema.json.",
+  "description": "스윙 분석 성공 결과(규칙 기반 진단). status는 항상 COMPLETED. 실패는 contracts/messages/analysis-error.schema.json.",
   "type": "object",
   "additionalProperties": false,
   "required": [
     "schemaVersion",
     "analysisId",
     "videoId",
-    "referenceSwingId",
     "status",
     "cameraView",
     "clubType",
+    "handedness",
     "completedAt",
     "pipeline",
+    "swing",
     "summary",
-    "detailRef"
+    "checks",
+    "detailRef",
+    "poseRef"
   ],
   "properties": {
     "schemaVersion": {
       "type": "string",
       "pattern": "^\\d+\\.\\d+\\.\\d+$",
-      "description": "이 스키마의 버전(semver 문자열). 현재 0.2.0. 소비자는 1.0 이후 major가, 0.x 동안은 major.minor가 다르면 반영하지 않는다(analysis-request와 같은 규칙). analysis-result와 analysis-error는 같은 버전 줄을 쓴다"
+      "description": "이 스키마의 버전(semver). 현재 0.4.0. 소비자는 1.0 이후 major가, 0.x 동안은 major.minor가 다르면 반영하지 않는다(analysis-request와 같은 규칙). 0.4.0 변경은 성공 결과에만 해당하며 analysis-error는 0.3.x를 유지한다"
     },
     "analysisId": {
       "$ref": "#/$defs/uuid"
@@ -31,31 +34,42 @@
     "videoId": {
       "$ref": "#/$defs/uuid"
     },
-    "referenceSwingId": {
-      "$ref": "#/$defs/uuid"
-    },
-    "proGolferId": {
-      "$ref": "#/$defs/uuid",
-      "description": "기준 pose.json에서 읽은 값(요청 메시지에는 없음). 확인용, 선택"
-    },
     "status": {
       "type": "string",
       "const": "COMPLETED",
-      "description": "성공 전용 파일이라 항상 COMPLETED. FAILED는 error.json(analysis-error.schema.json)"
+      "description": "성공 전용 파일이라 항상 COMPLETED"
     },
     "cameraView": {
       "$ref": "#/$defs/cameraView",
-      "description": "요청 메시지 값을 그대로 echo"
+      "description": "요청 메시지 값 echo. 이 값에 따라 checks의 지표 세트가 다르다"
     },
     "clubType": {
       "$ref": "#/$defs/clubType",
-      "description": "요청 메시지 값을 그대로 echo"
+      "description": "요청 메시지 값 echo. 클럽별 범위 선택에 사용"
+    },
+    "handedness": {
+      "description": "분석에 사용한 손잡이",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "value",
+        "assumed"
+      ],
+      "properties": {
+        "value": {
+          "$ref": "#/$defs/handedness"
+        },
+        "assumed": {
+          "type": "boolean",
+          "description": "요청에 손잡이가 없어 RIGHT로 가정했는지(경고 HANDEDNESS_ASSUMED와 함께)"
+        }
+      }
     },
     "completedAt": {
       "type": "string",
       "format": "date-time",
-      "description": "분석 성공 종료 시각, ISO-8601 UTC",
-      "pattern": "Z$"
+      "pattern": "Z$",
+      "description": "분석 성공 종료 시각, ISO-8601 UTC"
     },
     "processingMs": {
       "type": "integer",
@@ -67,7 +81,8 @@
       "additionalProperties": false,
       "required": [
         "pipelineVersion",
-        "model"
+        "model",
+        "rulesVersion"
       ],
       "properties": {
         "pipelineVersion": {
@@ -81,12 +96,17 @@
           "examples": [
             "pose_landmarker_full"
           ]
+        },
+        "rulesVersion": {
+          "type": "string",
+          "pattern": "^\\d+\\.\\d+\\.\\d+$",
+          "description": "적용한 진단 규칙 버전 = contracts/rules/swing-metrics.catalog.json의 catalogVersion(= swing-metrics.md version). major.minor가 다르면 판정·점수를 서로 비교하지 않는다(patch는 문서·형식만 다름). 점수 공식은 0.2.0부터 연속 규칙 점수·구간 점수 방식이며 0.1.x의 overallScore(규칙 통과율)와 비교하지 않는다"
         }
       }
     },
     "warnings": {
       "type": "array",
-      "description": "성공했지만 결과 해석에 주의가 필요한 사항. 프론트는 message를 그대로 보여줘도 됨",
+      "description": "성공했지만 해석에 주의가 필요한 사항. message는 화면에 그대로 보여줘도 됨",
       "items": {
         "type": "object",
         "additionalProperties": false,
@@ -103,10 +123,14 @@
               "IMPACT_UNCERTAIN",
               "FINISH_NOT_CAPTURED",
               "LOW_VISIBILITY_SEGMENT",
-              "MODEL_MISMATCH",
-              "CLUB_TYPE_MISMATCH",
-              "FPS_METADATA_SUSPECT"
-            ]
+              "FPS_METADATA_SUSPECT",
+              "BASELINE_NOT_FOUND",
+              "BASELINE_INVALID",
+              "BASELINE_VIEW_MISMATCH",
+              "BASELINE_CLUB_TYPE_MISMATCH",
+              "BASELINE_MODEL_MISMATCH"
+            ],
+            "description": "BASELINE_NOT_FOUND/INVALID/VIEW_MISMATCH: 요청한 이전 스윙 비교를 건너뜀(baselineComparison 없음). BASELINE_CLUB_TYPE_MISMATCH/MODEL_MISMATCH: 비교는 했지만 해석 주의. 백엔드 API 에러 코드(422 Problem.code)의 BASELINE_NOT_FOUND·BASELINE_VIEW_MISMATCH와 이름이 같지만 별개 목록이다(저쪽은 요청 거부, 이쪽은 결과 경고)"
           },
           "message": {
             "type": "string",
@@ -115,12 +139,25 @@
         }
       }
     },
+    "swing": {
+      "$ref": "#/$defs/swing"
+    },
     "summary": {
       "$ref": "#/$defs/summary"
     },
+    "checks": {
+      "type": "array",
+      "description": "규칙 기반 진단 결과. 촬영 각도에서 측정하는 지표만, 카탈로그(swing-metrics.catalog.json) metrics[] 순서. 측정 불가 지표도 verdict UNAVAILABLE로 포함. **metricId는 한 결과 안에서 유일하다**(같은 지표를 두 번 넣지 않는다). JSON Schema로 표현할 수 없어 생산자(Lambda)가 보장하고 교차 점검이 확인한다. 백엔드 GET /metrics/{metricId}/history는 checks[]에서 metricId가 같은 항목 하나를 그대로 돌려준다. summary.topImprovements[].metricId는 checks[]에 있는 값이다. 각 항목은 phaseId 하나에 속하고(카탈로그 metrics[].phaseId), 점수 대상(GOOD·CAUTION·NEEDS_WORK)이면 score·deduction·weight가 있다",
+      "items": {
+        "$ref": "#/$defs/check"
+      }
+    },
+    "baselineComparison": {
+      "$ref": "#/$defs/baselineComparison"
+    },
     "detailRef": {
+      "description": "프레임별 상세 파일 위치. key = output.prefix + 'detail.json'. 형식은 $defs/analysisDetail. result.json보다 먼저 쓰여 있음이 보장된다",
       "type": "object",
-      "description": "프레임별 상세 파일 위치. key = output.prefix + 'detail.json'. 내용 형식은 $defs/analysisDetail. result.json보다 먼저 쓰여 있음이 보장된다",
       "additionalProperties": false,
       "required": [
         "key",
@@ -144,6 +181,27 @@
         "contentType": {
           "type": "string",
           "const": "application/json"
+        }
+      }
+    },
+    "poseRef": {
+      "description": "이번 분석의 포즈 시퀀스 위치. key = output.prefix + 'pose.json'(pose-sequence.md). 0.3 이후 Lambda는 성공 시 항상 pose.json을 detail.json·result.json보다 먼저 쓰므로 0.3.0 이후 결과에는 항상 있다(0.3.1부터 필수). 다음 분석의 baseline이 된다",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "key",
+        "sizeBytes"
+      ],
+      "properties": {
+        "key": {
+          "type": "string",
+          "examples": [
+            "results/5b2e7c1a-9d3f-4f6e-8a1b-2c4d6e8f0a12/pose.json"
+          ]
+        },
+        "sizeBytes": {
+          "type": "integer",
+          "minimum": 0
         }
       }
     }
@@ -189,7 +247,7 @@
     },
     "keyframeEvent": {
       "type": "string",
-      "description": "지표 값을 비교하는 시점. TAKEAWAY_END는 경계용이라 제외",
+      "description": "지표 값을 읽는 시점. TAKEAWAY_END는 경계용이라 제외",
       "enum": [
         "ADDRESS",
         "TOP",
@@ -207,9 +265,55 @@
         "FOLLOW_THROUGH"
       ]
     },
+    "phaseId": {
+      "type": "string",
+      "enum": [
+        "ADDRESS",
+        "TAKEAWAY",
+        "TOP",
+        "DOWNSWING",
+        "IMPACT",
+        "FINISH",
+        "WHOLE_SWING"
+      ],
+      "description": "점수 구간 id(결정 005 D2, 카탈로그 phases[].phaseId, swing-metrics.md 2.6). 위 $defs/phase(동작 구간, swing.phases 영상 탐색용)와 다른 목록이다"
+    },
+    "verdictLabel": {
+      "type": "string",
+      "minLength": 1,
+      "description": "verdict의 한글 표시 문구. 분석 당시 카탈로그 verdictLabels[verdict]를 복사(GOOD 양호 / CAUTION 확인해 볼 점 / NEEDS_WORK 개선 포인트 / INFO 참고 / UNAVAILABLE 측정 불가)"
+    },
+    "ruleScore": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0,
+      "maximum": 100,
+      "description": "규칙 점수 0~100 정수(swing-metrics.md 2.5.1). GOOD 100, CAUTION 60~99, NEEDS_WORK 0~59. INFO·UNAVAILABLE이면 null"
+    },
     "metricId": {
       "type": "string",
-      "description": "정의는 ai/docs/pipeline.md 6절. FACE_ON: LEAD_ARM_ANGLE, SPINE_SIDE_BEND, SHOULDER_TILT, SHOULDER_TURN_EST, HIP_TURN_EST, LEAD_KNEE_FLEX, TRAIL_KNEE_FLEX, PELVIS_SWAY, HEAD_SWAY / DOWN_THE_LINE: LEAD_ARM_ANGLE, SPINE_FORWARD_BEND, LEAD_KNEE_FLEX, TRAIL_KNEE_FLEX, PELVIS_THRUST. 해당 촬영 각도에서 측정 불가한 지표는 결과에 포함되지 않는다",
+      "description": "진단 지표 id. 정의·범위·피드백은 contracts/rules/swing-metrics.catalog.json(metrics[].metricId, 설명본 swing-metrics.md). FACE_ON: TEMPO_RATIO, SHOULDER_TILT_ADDRESS, HEAD_SWAY_TOP, HEAD_LIFT_TOP, PELVIS_SWAY_TOP, PELVIS_SHIFT_IMPACT, SPINE_TILT_IMPACT, FINISH_BALANCE, LEAD_ARM_TOP / DOWN_THE_LINE: TEMPO_RATIO, HEAD_LIFT_TOP, SPINE_FORWARD_BEND_ADDRESS, TRAIL_KNEE_EXTENSION_TOP, PELVIS_THRUST_IMPACT, FORWARD_BEND_CHANGE_IMPACT",
+      "enum": [
+        "TEMPO_RATIO",
+        "SHOULDER_TILT_ADDRESS",
+        "HEAD_SWAY_TOP",
+        "HEAD_LIFT_TOP",
+        "PELVIS_SWAY_TOP",
+        "PELVIS_SHIFT_IMPACT",
+        "SPINE_TILT_IMPACT",
+        "FINISH_BALANCE",
+        "LEAD_ARM_TOP",
+        "SPINE_FORWARD_BEND_ADDRESS",
+        "TRAIL_KNEE_EXTENSION_TOP",
+        "PELVIS_THRUST_IMPACT",
+        "FORWARD_BEND_CHANGE_IMPACT"
+      ]
+    },
+    "seriesId": {
+      "type": "string",
+      "description": "프레임별 시계열 지표 id. 정의는 ai/docs/pipeline.md 6절",
       "enum": [
         "LEAD_ARM_ANGLE",
         "SPINE_SIDE_BEND",
@@ -221,20 +325,34 @@
         "TRAIL_KNEE_FLEX",
         "PELVIS_SWAY",
         "PELVIS_THRUST",
-        "HEAD_SWAY"
+        "HEAD_SWAY",
+        "HEAD_LIFT",
+        "PELVIS_STANCE_POSITION"
       ]
     },
     "unit": {
       "type": "string",
-      "description": "DEGREE: 2D 투영 각도(도) / TORSO_LENGTH: 몸통 길이 배수(체격 정규화된 변위)",
+      "description": "DEGREE: 2D 투영 각도(도) / TORSO_LENGTH: 몸통 길이 배수 / RATIO: 무차원 비율",
       "enum": [
         "DEGREE",
-        "TORSO_LENGTH"
+        "TORSO_LENGTH",
+        "RATIO"
       ]
     },
-    "reliability": {
+    "verdict": {
       "type": "string",
-      "description": "2D 단일 카메라 측정 신뢰도. HIGH: 실제 값을 잘 대변 / MEDIUM: 경향 비교 유효, 절대값 오차 큼 / LOW: 참고용(흐리게 표시 권장)",
+      "description": "swing-metrics.md 2.1. 화면 표시 문구는 카탈로그 verdictLabels(결정 005 D1): GOOD 양호 / CAUTION 확인해 볼 점 / NEEDS_WORK 개선 포인트 / INFO 참고(신뢰도 LOW 또는 범위 없음, 판정·점수 안 함) / UNAVAILABLE 측정 불가(점수 안 함)",
+      "enum": [
+        "GOOD",
+        "CAUTION",
+        "NEEDS_WORK",
+        "INFO",
+        "UNAVAILABLE"
+      ]
+    },
+    "confidence": {
+      "type": "string",
+      "description": "2D 단일 카메라 측정 신뢰도(swing-metrics.md 1.3). LOW는 판정하지 않음(INFO)",
       "enum": [
         "HIGH",
         "MEDIUM",
@@ -246,6 +364,23 @@
         "number",
         "null"
       ]
+    },
+    "interval": {
+      "description": "닫힌 구간 [min, max]",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "min",
+        "max"
+      ],
+      "properties": {
+        "min": {
+          "type": "number"
+        },
+        "max": {
+          "type": "number"
+        }
+      }
     },
     "point2": {
       "description": "[x, y]. 결측이면 null",
@@ -334,100 +469,518 @@
         }
       }
     },
-    "summary": {
+    "check": {
       "type": "object",
-      "description": "화면 첫 진입에 필요한 작은 요약(수 KB). 키프레임별 지표 비교(막대그래프), 구간별 차이, 템포, 하이라이트",
+      "additionalProperties": false,
+      "required": [
+        "metricId",
+        "label",
+        "timing",
+        "frame",
+        "value",
+        "unit",
+        "range",
+        "verdict",
+        "deviation",
+        "confidence",
+        "evidenceLevel",
+        "feedback",
+        "sourceIds",
+        "phaseId",
+        "verdictLabel",
+        "score",
+        "deduction",
+        "weight"
+      ],
+      "properties": {
+        "metricId": {
+          "$ref": "#/$defs/metricId"
+        },
+        "label": {
+          "type": "string",
+          "description": "한글 지표 이름(카탈로그 metrics[].label과 같음). 화면 표시용"
+        },
+        "phaseId": {
+          "$ref": "#/$defs/phaseId",
+          "description": "이 지표가 속한 점수 구간(카탈로그 metrics[].phaseId)"
+        },
+        "seriesId": {
+          "$ref": "#/$defs/seriesId",
+          "description": "(선택) 이 판정값의 원천 시계열. detail.timeSeries에서 같은 seriesId로 곡선을 찾는다. TEMPO_RATIO는 없음"
+        },
+        "timing": {
+          "description": "측정 시점. 이벤트 시점 값은 이벤트 ±1프레임 평균",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "event"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "AT_EVENT",
+                "CHANGE",
+                "INTERVAL"
+              ],
+              "description": "AT_EVENT: event 시점 값 / CHANGE: event 값 − baseEvent 값(변위·변화량) / INTERVAL: baseEvent~event 구간 시간 기반(템포)"
+            },
+            "event": {
+              "$ref": "#/$defs/keyframeEvent"
+            },
+            "baseEvent": {
+              "$ref": "#/$defs/keyframeEvent"
+            }
+          }
+        },
+        "frame": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "영상 탐색·오버레이용 프레임(= timing.event 프레임). 이벤트를 못 찾으면 null"
+        },
+        "value": {
+          "$ref": "#/$defs/nullableNumber",
+          "description": "측정값(swing-metrics.md의 부호·단위 정의). 단위별 정밀도(DEGREE 소수 1자리, TORSO_LENGTH 3자리, RATIO 2자리, 카탈로그 scoring.valuePrecision)로 반올림하며 판정·점수는 이 값으로 계산한다. UNAVAILABLE이면 null"
+        },
+        "unit": {
+          "$ref": "#/$defs/unit"
+        },
+        "range": {
+          "description": "판정 경계. 카탈로그(swing-metrics.catalog.json)의 해당 지표 range[clubBasis]를 그대로 싣는다. 범위가 정의되지 않은 INFO 지표(카탈로그 range = null)는 null",
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "good",
+                "caution",
+                "clubBasis"
+              ],
+              "properties": {
+                "good": {
+                  "$ref": "#/$defs/interval"
+                },
+                "caution": {
+                  "$ref": "#/$defs/interval"
+                },
+                "clubBasis": {
+                  "type": "string",
+                  "enum": [
+                    "DRIVER",
+                    "IRON",
+                    "ALL"
+                  ],
+                  "description": "어느 클럽 범위를 썼는지. WEDGE는 IRON 범위(swing-metrics.md 2.2), 클럽 구분 없는 지표는 ALL"
+                }
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "verdict": {
+          "$ref": "#/$defs/verdict"
+        },
+        "verdictLabel": {
+          "$ref": "#/$defs/verdictLabel"
+        },
+        "score": {
+          "$ref": "#/$defs/ruleScore"
+        },
+        "deduction": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 100,
+          "description": "감점 = 100 − score. INFO·UNAVAILABLE이면 null"
+        },
+        "weight": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "exclusiveMinimum": 0,
+          "maximum": 1,
+          "description": "규칙 가중치 w = 신뢰도 가중치(이 항목의 confidence) × 근거 강도 가중치(swing-metrics.md 2.5.2, 소수 2자리). 구간 점수 가중 평균에 쓴다. INFO·UNAVAILABLE이면 null"
+        },
+        "deviation": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "BELOW",
+            "ABOVE",
+            null
+          ],
+          "description": "GOOD 범위보다 작으면 BELOW, 크면 ABOVE, 안이거나 범위가 없으면 null. 피드백 문구 선택 기준"
+        },
+        "confidence": {
+          "$ref": "#/$defs/confidence"
+        },
+        "confidenceNotes": {
+          "type": "array",
+          "description": "(선택) 신뢰도를 기본값보다 낮춘 이유(swing-metrics.md 2.3)",
+          "items": {
+            "type": "string",
+            "enum": [
+              "LOW_VISIBILITY_JOINT",
+              "IMPACT_UNCERTAIN",
+              "ADDRESS_NOT_STABLE",
+              "FPS_METADATA_SUSPECT"
+            ]
+          },
+          "uniqueItems": true
+        },
+        "evidenceLevel": {
+          "type": "string",
+          "enum": [
+            "A",
+            "B",
+            "C"
+          ],
+          "description": "기준 범위의 근거 강도(카탈로그 metrics[].evidenceLevel, swing-metrics.md 1.4). C는 NEEDS_WORK를 내지 않는다"
+        },
+        "feedback": {
+          "type": "string",
+          "minLength": 1,
+          "description": "한국어 피드백 문구(카탈로그 metrics[].feedback 템플릿 중 deviation에 맞는 것: BELOW/ABOVE/null→GOOD, 범위 없음→NO_RANGE). 화면에 그대로 표시 가능"
+        },
+        "sourceIds": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Z0-9-]+$"
+          },
+          "description": "근거 출처 id(카탈로그 sources[].sourceId, swing-metrics.md 부록 B)"
+        }
+      }
+    },
+    "summary": {
+      "description": "화면 첫 진입용 요약(결정 005 D2: 종합 점수 → 구간별 점수 → 규칙별 점수·감점)",
+      "type": "object",
       "additionalProperties": false,
       "required": [
         "overallScore",
-        "orientation",
-        "poseQuality",
-        "events",
-        "phases",
-        "tempo",
-        "metrics",
-        "handPath",
-        "highlights"
+        "overallUnavailableReason",
+        "overallUnavailableMessage",
+        "verdictCounts",
+        "phaseScores",
+        "topImprovements"
       ],
       "properties": {
         "overallScore": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 100,
+          "description": "종합 점수 0~100 정수(swing-metrics.md 2.5.4) = 점수 있는 구간 점수의 구간 가중치 가중 평균(재정규화). 점수 대상 규칙 4개 미만이거나 점수 있는 구간 가중치 합이 50 미만이면 null. 규칙 범위에 드는 정도이지 실력 점수가 아니며 촬영 각도·rulesVersion(major.minor)이 다르면 비교 불가"
+        },
+        "overallUnavailableReason": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "TOO_FEW_SCORED_RULES",
+            "LOW_PHASE_COVERAGE",
+            null
+          ],
+          "description": "overallScore가 null인 이유(점수가 있으면 null)"
+        },
+        "overallUnavailableMessage": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "위 사유의 한글 화면 문구(카탈로그 scoring.overallUnavailableReasons). 점수가 있으면 null"
+        },
+        "verdictCounts": {
+          "description": "checks[]의 판정별 개수",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "GOOD",
+            "CAUTION",
+            "NEEDS_WORK",
+            "INFO",
+            "UNAVAILABLE"
+          ],
+          "properties": {
+            "GOOD": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "CAUTION": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "NEEDS_WORK": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "INFO": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "UNAVAILABLE": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "phaseScores": {
+          "type": "array",
+          "minItems": 7,
+          "maxItems": 7,
+          "description": "구간별 점수. 카탈로그 phases[] 순서로 7개 구간을 항상 모두 싣는다(측정하지 않은 구간은 score null + 사유). phaseId는 유일",
+          "items": {
+            "$ref": "#/$defs/phaseScore"
+          }
+        },
+        "topImprovements": {
+          "type": "array",
+          "maxItems": 3,
+          "description": "상위 개선 포인트 0~3개(swing-metrics.md 2.4: CAUTION·NEEDS_WORK 중 감점 내림차순 → 규칙 가중치 내림차순 → 카탈로그 순서). 없으면 빈 배열. 상세는 같은 metricId의 checks 항목",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "metricId",
+              "phaseId",
+              "verdict",
+              "verdictLabel",
+              "label",
+              "score",
+              "deduction",
+              "feedback"
+            ],
+            "properties": {
+              "metricId": {
+                "$ref": "#/$defs/metricId"
+              },
+              "phaseId": {
+                "$ref": "#/$defs/phaseId"
+              },
+              "verdict": {
+                "type": "string",
+                "enum": [
+                  "NEEDS_WORK",
+                  "CAUTION"
+                ]
+              },
+              "verdictLabel": {
+                "$ref": "#/$defs/verdictLabel"
+              },
+              "label": {
+                "type": "string"
+              },
+              "score": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 99
+              },
+              "deduction": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 100
+              },
+              "feedback": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
+    "phaseScore": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "phaseId",
+        "label",
+        "score",
+        "weight",
+        "effectiveWeight",
+        "ruleCount",
+        "scoredRuleCount",
+        "unavailableReason",
+        "unavailableMessage",
+        "deductions"
+      ],
+      "properties": {
+        "phaseId": {
+          "$ref": "#/$defs/phaseId"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "description": "한글 구간 이름(카탈로그 phases[].label)"
+        },
+        "score": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 100,
+          "description": "구간 점수 = 이 구간 점수 대상 규칙의 score를 weight로 가중 평균해 정수 반올림(swing-metrics.md 2.5.3). 점수 대상 규칙이 없으면 null"
+        },
+        "weight": {
           "type": "number",
           "minimum": 0,
           "maximum": 100,
-          "description": "정렬된 상체 좌표 평균 거리 기반 휴리스틱 점수. 같은 기준 대비 상대 비교용이며 실력 지표가 아님"
+          "description": "구간 가중치(카탈로그 phases[].weight, 합 100)"
         },
-        "orientation": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "userHandedness",
-            "referenceHandedness",
-            "handednessAssumed",
-            "mirrored"
+        "effectiveWeight": {
+          "type": [
+            "number",
+            "null"
           ],
-          "properties": {
-            "userHandedness": {
-              "$ref": "#/$defs/handedness"
-            },
-            "referenceHandedness": {
-              "$ref": "#/$defs/handedness"
-            },
-            "handednessAssumed": {
-              "type": "boolean",
-              "description": "요청에 손잡이 정보가 없어 RIGHT로 가정했는지"
-            },
-            "mirrored": {
-              "type": "boolean",
-              "description": "손잡이가 달라 사용자 좌표를 좌우 반전해 비교했는지"
+          "minimum": 0,
+          "maximum": 100,
+          "description": "종합 점수에 실제로 쓰인 비중(%) = weight / 점수 있는 구간 weight 합 × 100, 소수 1자리. 구간 점수나 종합 점수가 null이면 null"
+        },
+        "ruleCount": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "이 구간에 속한 checks 수(INFO·UNAVAILABLE 포함)"
+        },
+        "scoredRuleCount": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "점수 대상(GOOD·CAUTION·NEEDS_WORK) checks 수"
+        },
+        "unavailableReason": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "NOT_MEASURED",
+            "NO_METRIC_FOR_VIEW",
+            "INFO_ONLY",
+            "UNAVAILABLE",
+            null
+          ],
+          "description": "score가 null인 이유(swing-metrics.md 2.5.3). NOT_MEASURED: 1차 측정 지표가 없는 구간(테이크어웨이·다운스윙), NO_METRIC_FOR_VIEW: 이 촬영 각도에 지표 없음, INFO_ONLY: 모두 참고값, UNAVAILABLE: 측정 불가 포함. 점수가 있으면 null"
+        },
+        "unavailableMessage": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "위 사유의 한글 화면 문구(카탈로그 scoring.phaseUnavailableReasons, NOT_MEASURED는 phases[].unmeasuredReason). 점수가 있으면 null"
+        },
+        "deductions": {
+          "type": "array",
+          "description": "점수 대상 규칙별 점수·감점. phaseDeduction 내림차순(같으면 deduction 내림차순 → checks 순서). 감점 0(GOOD)도 포함. score가 null이면 빈 배열",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "metricId",
+              "label",
+              "verdict",
+              "verdictLabel",
+              "score",
+              "deduction",
+              "weight",
+              "phaseDeduction"
+            ],
+            "properties": {
+              "metricId": {
+                "$ref": "#/$defs/metricId"
+              },
+              "label": {
+                "type": "string"
+              },
+              "verdict": {
+                "type": "string",
+                "enum": [
+                  "GOOD",
+                  "CAUTION",
+                  "NEEDS_WORK"
+                ]
+              },
+              "verdictLabel": {
+                "$ref": "#/$defs/verdictLabel"
+              },
+              "score": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 100
+              },
+              "deduction": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 100,
+                "description": "규칙 감점 = 100 − score"
+              },
+              "weight": {
+                "type": "number",
+                "exclusiveMinimum": 0,
+                "maximum": 1,
+                "description": "규칙 가중치(checks[].weight)"
+              },
+              "phaseDeduction": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 100,
+                "description": "이 규칙이 구간 점수에서 깎은 몫 = weight / 구간 weight 합 × deduction, 소수 1자리. 구간의 합 ≈ 100 − 구간 score(반올림 차 ±1)"
+              }
             }
           }
-        },
+        }
+      }
+    },
+    "swing": {
+      "description": "스윙 메타(이벤트·구간·템포). 템포 판정은 checks의 TEMPO_RATIO",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "poseQuality",
+        "events",
+        "phases",
+        "tempo"
+      ],
+      "properties": {
         "poseQuality": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "user",
-            "reference"
-          ],
-          "properties": {
-            "user": {
-              "$ref": "#/$defs/poseQuality"
-            },
-            "reference": {
-              "$ref": "#/$defs/poseQuality"
-            }
-          }
+          "$ref": "#/$defs/poseQuality"
         },
         "events": {
           "type": "array",
-          "description": "5개 이벤트의 사용자·기준 프레임과 시각. 영상 탐색(seek)과 키프레임 썸네일에 사용",
+          "minItems": 5,
+          "maxItems": 5,
+          "description": "5개 이벤트의 프레임과 시각. 영상 탐색·키프레임 썸네일용",
           "items": {
             "type": "object",
             "additionalProperties": false,
             "required": [
               "event",
-              "userFrame",
-              "userTimeSec",
-              "referenceFrame",
-              "referenceTimeSec"
+              "frame",
+              "timeSec"
             ],
             "properties": {
               "event": {
                 "$ref": "#/$defs/swingEvent"
               },
-              "userFrame": {
+              "frame": {
                 "type": "integer",
                 "minimum": 0
               },
-              "userTimeSec": {
-                "type": "number",
-                "minimum": 0
-              },
-              "referenceFrame": {
-                "type": "integer",
-                "minimum": 0
-              },
-              "referenceTimeSec": {
+              "timeSec": {
                 "type": "number",
                 "minimum": 0
               }
@@ -441,81 +994,215 @@
             "additionalProperties": false,
             "required": [
               "phase",
-              "user",
-              "reference"
+              "range"
             ],
             "properties": {
               "phase": {
                 "$ref": "#/$defs/phase"
               },
-              "user": {
-                "$ref": "#/$defs/frameRange"
-              },
-              "reference": {
+              "range": {
                 "$ref": "#/$defs/frameRange"
               }
             }
           }
         },
         "tempo": {
+          "$ref": "#/$defs/tempo"
+        }
+      }
+    },
+    "baselineComparison": {
+      "description": "(선택, 결정 004 D4) 요청에 baseline이 있고 비교에 성공했을 때만 존재. baseline은 두 층에서 확인한다: 백엔드가 분석 요청 시 422(BASELINE_NOT_FOUND·BASELINE_NOT_COMPLETED·BASELINE_VIEW_MISMATCH·BASELINE_POSE_UNAVAILABLE)로 사전 검증하고, 통과한 뒤에도 Lambda 실행 시점에 baseline pose.json을 읽지 못하거나 형식·촬영 각도가 맞지 않으면 분석을 실패시키지 않고 비교만 건너뛰어 result.json 경고(BASELINE_*)로 알린다.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "baselineAnalysisId",
+        "orientation",
+        "baselinePoseQuality",
+        "similarityScore",
+        "events",
+        "phases",
+        "baselineTempo",
+        "checks",
+        "series",
+        "handPath"
+      ],
+      "properties": {
+        "baselineAnalysisId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "baselineCompletedAt": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "Z$",
+          "description": "(선택) 기준 분석의 pose.json createdAt"
+        },
+        "orientation": {
           "type": "object",
           "additionalProperties": false,
           "required": [
-            "user",
-            "reference"
+            "baselineHandedness",
+            "mirrored"
           ],
           "properties": {
-            "user": {
-              "$ref": "#/$defs/tempo"
+            "baselineHandedness": {
+              "$ref": "#/$defs/handedness"
             },
-            "reference": {
-              "$ref": "#/$defs/tempo"
+            "mirrored": {
+              "type": "boolean",
+              "description": "손잡이가 달라 현재 좌표를 좌우 반전해 비교했는지"
             }
           }
         },
-        "metrics": {
+        "baselinePoseQuality": {
+          "$ref": "#/$defs/poseQuality"
+        },
+        "similarityScore": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100,
+          "description": "정렬된 상체 좌표 평균 거리 기반 휴리스틱(0.2.0의 overallScore). 이전 스윙과 얼마나 비슷한지일 뿐 좋고 나쁨이 아님"
+        },
+        "events": {
           "type": "array",
-          "description": "촬영 각도에서 측정 가능한 지표만 포함",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "event",
+              "frame",
+              "timeSec",
+              "baselineFrame",
+              "baselineTimeSec"
+            ],
+            "properties": {
+              "event": {
+                "$ref": "#/$defs/swingEvent"
+              },
+              "frame": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "timeSec": {
+                "type": "number",
+                "minimum": 0
+              },
+              "baselineFrame": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "baselineTimeSec": {
+                "type": "number",
+                "minimum": 0
+              }
+            }
+          }
+        },
+        "phases": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "phase",
+              "current",
+              "baseline"
+            ],
+            "properties": {
+              "phase": {
+                "$ref": "#/$defs/phase"
+              },
+              "current": {
+                "$ref": "#/$defs/frameRange"
+              },
+              "baseline": {
+                "$ref": "#/$defs/frameRange"
+              }
+            }
+          }
+        },
+        "baselineTempo": {
+          "$ref": "#/$defs/tempo"
+        },
+        "checks": {
+          "type": "array",
+          "description": "같은 규칙으로 기준(이전) 스윙을 평가한 값과의 비교. 현재 checks와 같은 metricId 집합",
           "items": {
             "type": "object",
             "additionalProperties": false,
             "required": [
               "metricId",
-              "unit",
-              "reliability",
-              "keyframes",
-              "phases"
+              "value",
+              "baselineValue",
+              "diff",
+              "verdict",
+              "baselineVerdict"
             ],
             "properties": {
               "metricId": {
                 "$ref": "#/$defs/metricId"
               },
+              "value": {
+                "$ref": "#/$defs/nullableNumber"
+              },
+              "baselineValue": {
+                "$ref": "#/$defs/nullableNumber"
+              },
+              "diff": {
+                "$ref": "#/$defs/nullableNumber",
+                "description": "value − baselineValue"
+              },
+              "verdict": {
+                "$ref": "#/$defs/verdict"
+              },
+              "baselineVerdict": {
+                "$ref": "#/$defs/verdict"
+              }
+            }
+          }
+        },
+        "series": {
+          "type": "array",
+          "description": "0.2.0 summary.metrics 구조 재사용(user→current, reference→baseline). DTW 정렬 기반 키프레임·구간 차이",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "seriesId",
+              "unit",
+              "confidence",
+              "keyframes",
+              "phases"
+            ],
+            "properties": {
+              "seriesId": {
+                "$ref": "#/$defs/seriesId"
+              },
               "unit": {
                 "$ref": "#/$defs/unit"
               },
-              "reliability": {
-                "$ref": "#/$defs/reliability"
+              "confidence": {
+                "$ref": "#/$defs/confidence"
               },
               "keyframes": {
                 "type": "array",
-                "description": "키프레임 시점 값 비교(이벤트 ±1프레임 평균). diff = user − reference. 측정 불가 시 null",
                 "items": {
                   "type": "object",
                   "additionalProperties": false,
                   "required": [
                     "event",
-                    "user",
-                    "reference",
+                    "current",
+                    "baseline",
                     "diff"
                   ],
                   "properties": {
                     "event": {
                       "$ref": "#/$defs/keyframeEvent"
                     },
-                    "user": {
+                    "current": {
                       "$ref": "#/$defs/nullableNumber"
                     },
-                    "reference": {
+                    "baseline": {
                       "$ref": "#/$defs/nullableNumber"
                     },
                     "diff": {
@@ -526,7 +1213,6 @@
               },
               "phases": {
                 "type": "array",
-                "description": "DTW로 정렬된 구간 내 차이 통계",
                 "items": {
                   "type": "object",
                   "additionalProperties": false,
@@ -535,7 +1221,7 @@
                     "meanDiff",
                     "meanAbsDiff",
                     "maxAbsDiff",
-                    "maxAbsDiffUserFrame"
+                    "maxAbsDiffFrame"
                   ],
                   "properties": {
                     "phase": {
@@ -550,7 +1236,7 @@
                     "maxAbsDiff": {
                       "$ref": "#/$defs/nullableNumber"
                     },
-                    "maxAbsDiffUserFrame": {
+                    "maxAbsDiffFrame": {
                       "type": [
                         "integer",
                         "null"
@@ -564,16 +1250,16 @@
           }
         },
         "handPath": {
+          "description": "손 중점 궤적 차이(정렬 프레임 간 body 좌표 거리, TORSO_LENGTH)",
           "type": "object",
-          "description": "손 중점 궤적 차이(정렬된 프레임 간 body 좌표 거리, 단위 TORSO_LENGTH). 궤적 자체는 detail.handPath",
           "additionalProperties": false,
           "required": [
-            "reliability",
+            "confidence",
             "phases"
           ],
           "properties": {
-            "reliability": {
-              "$ref": "#/$defs/reliability"
+            "confidence": {
+              "$ref": "#/$defs/confidence"
             },
             "phases": {
               "type": "array",
@@ -599,54 +1285,12 @@
               }
             }
           }
-        },
-        "highlights": {
-          "type": "array",
-          "maxItems": 3,
-          "description": "가장 큰 차이 최대 3개(LOW 신뢰도 지표 제외). 차이가 작으면 빈 배열",
-          "items": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": [
-              "metricId",
-              "event",
-              "diff",
-              "unit",
-              "severity",
-              "message"
-            ],
-            "properties": {
-              "metricId": {
-                "$ref": "#/$defs/metricId"
-              },
-              "event": {
-                "$ref": "#/$defs/keyframeEvent"
-              },
-              "diff": {
-                "type": "number"
-              },
-              "unit": {
-                "$ref": "#/$defs/unit"
-              },
-              "severity": {
-                "type": "string",
-                "enum": [
-                  "MINOR",
-                  "MAJOR"
-                ]
-              },
-              "message": {
-                "type": "string",
-                "description": "한국어 한 문장"
-              }
-            }
-          }
         }
       }
     },
     "analysisDetail": {
       "title": "AnalysisDetail",
-      "description": "results/{analysisId}/detail.json 형식. 프레임별 데이터(수십~수백 KB). 시간축 각도 곡선과 스켈레톤 오버레이용. 모든 [F] 배열의 길이 = user.video.frameCount이고 인덱스 = 사용자 프레임 인덱스",
+      "description": "results/{analysisId}/detail.json 형식. 스켈레톤 오버레이·지표 시간곡선용 프레임별 데이터(수십~수백 KB). 모든 [F] 배열 길이 = video.frameCount, 인덱스 = 프레임 인덱스",
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -654,10 +1298,11 @@
         "analysisId",
         "joints",
         "skeletonEdges",
-        "user",
-        "reference",
-        "referenceOverlay",
-        "alignment",
+        "video",
+        "timeSec",
+        "landmarks",
+        "visibility",
+        "events",
         "timeSeries",
         "handPath"
       ],
@@ -698,16 +1343,234 @@
             "minItems": 2
           }
         },
-        "user": {
+        "video": {
           "type": "object",
           "additionalProperties": false,
           "required": [
-            "video",
-            "timeSec",
-            "landmarks",
-            "visibility"
+            "width",
+            "height",
+            "fps",
+            "frameCount",
+            "durationSec"
           ],
           "properties": {
+            "width": {
+              "type": "integer",
+              "description": "회전 적용 후 px"
+            },
+            "height": {
+              "type": "integer",
+              "description": "회전 적용 후 px"
+            },
+            "fps": {
+              "type": "number",
+              "description": "샘플링 후 fps"
+            },
+            "frameCount": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "durationSec": {
+              "type": "number",
+              "minimum": 0
+            }
+          }
+        },
+        "timeSec": {
+          "type": "array",
+          "description": "[F] 프레임의 원본 영상 내 시각. <video>.currentTime 동기화",
+          "items": {
+            "type": "number"
+          }
+        },
+        "landmarks": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/point2"
+            },
+            "minItems": 13,
+            "maxItems": 13
+          },
+          "description": "[F][13] 이미지 정규화 좌표(0~1, 원점 왼쪽 위, y 아래 +), 스무딩 후. 오버레이 = (x·표시폭, y·표시높이)"
+        },
+        "visibility": {
+          "type": "array",
+          "description": "[F][13] 0~1. 0.5 미만은 보간·저신뢰 점(흐리게 표시 권장)",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 13,
+            "maxItems": 13
+          }
+        },
+        "events": {
+          "description": "이벤트 → 프레임 인덱스(result.json swing.events와 같음)",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "ADDRESS",
+            "TAKEAWAY_END",
+            "TOP",
+            "IMPACT",
+            "FINISH"
+          ],
+          "properties": {
+            "ADDRESS": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "TAKEAWAY_END": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "TOP": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "IMPACT": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "FINISH": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "timeSeries": {
+          "type": "array",
+          "description": "시계열 지표 곡선. x축 = timeSec. 촬영 각도에서 계산하는 seriesId만",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "seriesId",
+              "unit",
+              "confidence",
+              "values"
+            ],
+            "properties": {
+              "seriesId": {
+                "$ref": "#/$defs/seriesId"
+              },
+              "unit": {
+                "$ref": "#/$defs/unit"
+              },
+              "confidence": {
+                "$ref": "#/$defs/confidence"
+              },
+              "values": {
+                "type": "array",
+                "description": "[F]. 측정 불가 프레임은 null",
+                "items": {
+                  "$ref": "#/$defs/nullableNumber"
+                }
+              }
+            }
+          }
+        },
+        "handPath": {
+          "description": "손 중점 궤적(ADDRESS~FINISH), body 좌표(몸통 길이, 골반 중심 원점, y 위 +, 타깃 방향 +x)",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "startFrame",
+            "points"
+          ],
+          "properties": {
+            "startFrame": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "points": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/point2"
+              }
+            }
+          }
+        },
+        "checkOverlays": {
+          "type": "array",
+          "description": "(선택) 판정 지표를 영상 위에 그릴 보조선. checks의 metricId·frame과 대응",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "metricId",
+              "frame",
+              "shapes"
+            ],
+            "properties": {
+              "metricId": {
+                "$ref": "#/$defs/metricId"
+              },
+              "frame": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "shapes": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "kind",
+                    "role",
+                    "points"
+                  ],
+                  "properties": {
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "LINE",
+                        "POINT"
+                      ]
+                    },
+                    "role": {
+                      "type": "string",
+                      "enum": [
+                        "BASE",
+                        "MEASURED"
+                      ],
+                      "description": "BASE: 기준선(예: 어드레스 골반 위치 수직선) / MEASURED: 측정 시점 위치"
+                    },
+                    "points": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/point2"
+                      },
+                      "minItems": 1,
+                      "maxItems": 2,
+                      "description": "이미지 정규화 좌표. LINE은 2점, POINT는 1점"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "baseline": {
+          "description": "(선택) result.json에 baselineComparison이 있을 때만 존재",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "baselineAnalysisId",
+            "video",
+            "timeSec",
+            "alignment",
+            "overlay",
+            "timeSeries",
+            "handPath"
+          ],
+          "properties": {
+            "baselineAnalysisId": {
+              "$ref": "#/$defs/uuid"
+            },
             "video": {
               "type": "object",
               "additionalProperties": false,
@@ -732,213 +1595,103 @@
                   "description": "샘플링 후 fps"
                 },
                 "frameCount": {
-                  "type": "integer"
+                  "type": "integer",
+                  "minimum": 1
                 },
                 "durationSec": {
-                  "type": "number"
+                  "type": "number",
+                  "minimum": 0
                 }
               }
             },
             "timeSec": {
               "type": "array",
-              "description": "[F] 프레임의 원본 영상 내 시각. <video>.currentTime과 동기화에 사용",
+              "description": "[기준 프레임 수] 기준 영상 내 시각(이전 영상은 30일 후 삭제될 수 있음, 시각은 항상 포함)",
               "items": {
                 "type": "number"
               }
             },
-            "landmarks": {
-              "type": "array",
-              "description": "[F][13] 이미지 정규화 좌표(0~1, 원점 왼쪽 위, y 아래 +), 스무딩 후. 오버레이 = (x·표시폭, y·표시높이)",
-              "items": {
-                "type": "array",
-                "items": {
-                  "$ref": "#/$defs/point2"
-                },
-                "minItems": 13,
-                "maxItems": 13
-              }
-            },
-            "visibility": {
-              "type": "array",
-              "description": "[F][13] 0~1. 0.5 미만은 보간·저신뢰 점(흐리게 표시 권장)",
-              "items": {
-                "type": "array",
-                "items": {
-                  "type": "number"
-                },
-                "minItems": 13,
-                "maxItems": 13
-              }
-            }
-          }
-        },
-        "reference": {
-          "type": "object",
-          "additionalProperties": false,
-          "description": "기준(프로) 시퀀스의 시간 정보. 프로 원본 영상을 나란히 재생할 때 alignment.path의 referenceFrame을 시각으로 바꾸는 데 사용(영상이 없어도 항상 포함)",
-          "required": [
-            "video",
-            "timeSec"
-          ],
-          "properties": {
-            "video": {
+            "alignment": {
               "type": "object",
               "additionalProperties": false,
               "required": [
-                "width",
-                "height",
-                "fps",
-                "frameCount",
-                "durationSec"
+                "path"
               ],
               "properties": {
-                "width": {
-                  "type": "integer"
-                },
-                "height": {
-                  "type": "integer"
-                },
-                "fps": {
-                  "type": "number"
-                },
-                "frameCount": {
-                  "type": "integer"
-                },
-                "durationSec": {
-                  "type": "number"
-                }
-              }
-            },
-            "timeSec": {
-              "type": "array",
-              "description": "[기준 프레임 수] 기준 원본 영상 내 시각",
-              "items": {
-                "type": "number"
-              }
-            }
-          }
-        },
-        "referenceOverlay": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "landmarks"
-          ],
-          "description": "DTW로 사용자 프레임에 대응시킨 기준(프로) 자세를 사용자 영상 좌표로 투영한 것. 기준 body 좌표를 (손잡이·타깃 방향 맞춘 뒤) 사용자 몸통 길이로 스케일하고 해당 프레임 사용자 골반 중심에 맞춤. 즉 자세 차이만 보이고 위치(스웨이) 차이는 보이지 않음. ADDRESS~FINISH 밖 프레임은 null",
-          "properties": {
-            "landmarks": {
-              "type": "array",
-              "description": "[F] 각 원소는 13개 point2 배열 또는 null(정렬 범위 밖)",
-              "items": {
-                "oneOf": [
-                  {
+                "path": {
+                  "type": "array",
+                  "description": "DTW 경로 [frame, baselineFrame] 쌍, ADDRESS~FINISH, 단조 증가",
+                  "items": {
                     "type": "array",
-                    "items": {
-                      "$ref": "#/$defs/point2"
-                    },
-                    "minItems": 13,
-                    "maxItems": 13
-                  },
-                  {
-                    "type": "null"
+                    "prefixItems": [
+                      {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      {
+                        "type": "integer",
+                        "minimum": 0
+                      }
+                    ],
+                    "items": false,
+                    "minItems": 2
                   }
-                ]
+                }
               }
-            }
-          }
-        },
-        "alignment": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "path"
-          ],
-          "properties": {
-            "path": {
+            },
+            "overlay": {
+              "description": "DTW로 대응시킨 기준 자세를 현재 영상 좌표로 투영(몸통 길이로 스케일, 해당 프레임 골반 중심에 맞춤 → 자세 차이만 보임)",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "landmarks"
+              ],
+              "properties": {
+                "landmarks": {
+                  "type": "array",
+                  "description": "[F] 13개 point2 배열 또는 null(정렬 범위 밖)",
+                  "items": {
+                    "oneOf": [
+                      {
+                        "type": "array",
+                        "items": {
+                          "$ref": "#/$defs/point2"
+                        },
+                        "minItems": 13,
+                        "maxItems": 13
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                }
+              }
+            },
+            "timeSeries": {
               "type": "array",
-              "description": "DTW 경로 [userFrame, referenceFrame] 쌍, ADDRESS~FINISH, 단조 증가",
               "items": {
-                "type": "array",
-                "prefixItems": [
-                  {
-                    "type": "integer",
-                    "minimum": 0
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "seriesId",
+                  "values"
+                ],
+                "properties": {
+                  "seriesId": {
+                    "$ref": "#/$defs/seriesId"
                   },
-                  {
-                    "type": "integer",
-                    "minimum": 0
-                  }
-                ],
-                "items": false,
-                "minItems": 2
-              }
-            }
-          }
-        },
-        "timeSeries": {
-          "type": "array",
-          "description": "지표별 시간축 곡선. x축 = user.timeSec. reference는 정렬된 값(사용자 프레임 기준, 범위 밖 null)",
-          "items": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": [
-              "metricId",
-              "unit",
-              "user",
-              "reference"
-            ],
-            "properties": {
-              "metricId": {
-                "$ref": "#/$defs/metricId"
-              },
-              "unit": {
-                "$ref": "#/$defs/unit"
-              },
-              "user": {
-                "type": "array",
-                "items": {
-                  "$ref": "#/$defs/nullableNumber"
-                }
-              },
-              "reference": {
-                "type": "array",
-                "items": {
-                  "$ref": "#/$defs/nullableNumber"
-                }
-              }
-            }
-          }
-        },
-        "handPath": {
-          "type": "object",
-          "description": "손 중점 궤적(ADDRESS~FINISH), body 좌표(몸통 길이 단위, 골반 중심 원점, y 위 +, 타깃 방향 +x로 맞춤). 사용자·기준 각자의 프레임 기준이라 길이가 다를 수 있음",
-          "additionalProperties": false,
-          "required": [
-            "user",
-            "reference"
-          ],
-          "properties": {
-            "user": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": [
-                "startFrame",
-                "points"
-              ],
-              "properties": {
-                "startFrame": {
-                  "type": "integer",
-                  "minimum": 0
-                },
-                "points": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/$defs/point2"
+                  "values": {
+                    "type": "array",
+                    "description": "[F] 현재 프레임 기준으로 정렬된 기준 값, 범위 밖 null",
+                    "items": {
+                      "$ref": "#/$defs/nullableNumber"
+                    }
                   }
                 }
               }
             },
-            "reference": {
+            "handPath": {
               "type": "object",
               "additionalProperties": false,
               "required": [
@@ -960,350 +1713,7 @@
             }
           }
         }
-      },
-      "examples": [
-        {
-          "schemaVersion": "0.2.0",
-          "analysisId": "5b2e7c1a-9d3f-4f6e-8a1b-2c4d6e8f0a12",
-          "joints": [
-            "NOSE",
-            "LEFT_SHOULDER",
-            "RIGHT_SHOULDER",
-            "LEFT_ELBOW",
-            "RIGHT_ELBOW",
-            "LEFT_WRIST",
-            "RIGHT_WRIST",
-            "LEFT_HIP",
-            "RIGHT_HIP",
-            "LEFT_KNEE",
-            "RIGHT_KNEE",
-            "LEFT_ANKLE",
-            "RIGHT_ANKLE"
-          ],
-          "skeletonEdges": [
-            [
-              1,
-              2
-            ],
-            [
-              1,
-              3
-            ],
-            [
-              3,
-              5
-            ],
-            [
-              2,
-              4
-            ],
-            [
-              4,
-              6
-            ],
-            [
-              1,
-              7
-            ],
-            [
-              2,
-              8
-            ],
-            [
-              7,
-              8
-            ],
-            [
-              7,
-              9
-            ],
-            [
-              9,
-              11
-            ],
-            [
-              8,
-              10
-            ],
-            [
-              10,
-              12
-            ]
-          ],
-          "user": {
-            "video": {
-              "width": 1080,
-              "height": 1920,
-              "fps": 30.0,
-              "frameCount": 2,
-              "durationSec": 0.067
-            },
-            "timeSec": [
-              0.0,
-              0.033
-            ],
-            "landmarks": [
-              [
-                [
-                  0.5,
-                  0.28
-                ],
-                [
-                  0.59,
-                  0.36
-                ],
-                [
-                  0.42,
-                  0.35
-                ],
-                [
-                  0.57,
-                  0.46
-                ],
-                [
-                  0.44,
-                  0.46
-                ],
-                [
-                  0.52,
-                  0.53
-                ],
-                [
-                  0.5,
-                  0.53
-                ],
-                [
-                  0.56,
-                  0.57
-                ],
-                [
-                  0.46,
-                  0.57
-                ],
-                [
-                  0.57,
-                  0.71
-                ],
-                [
-                  0.45,
-                  0.71
-                ],
-                [
-                  0.58,
-                  0.85
-                ],
-                [
-                  0.43,
-                  0.85
-                ]
-              ],
-              [
-                [
-                  0.5,
-                  0.28
-                ],
-                [
-                  0.59,
-                  0.36
-                ],
-                [
-                  0.42,
-                  0.35
-                ],
-                [
-                  0.57,
-                  0.46
-                ],
-                [
-                  0.44,
-                  0.46
-                ],
-                [
-                  0.51,
-                  0.53
-                ],
-                [
-                  0.49,
-                  0.53
-                ],
-                [
-                  0.56,
-                  0.57
-                ],
-                [
-                  0.46,
-                  0.57
-                ],
-                [
-                  0.57,
-                  0.71
-                ],
-                [
-                  0.45,
-                  0.71
-                ],
-                [
-                  0.58,
-                  0.85
-                ],
-                [
-                  0.43,
-                  0.85
-                ]
-              ]
-            ],
-            "visibility": [
-              [
-                0.99,
-                0.99,
-                0.99,
-                0.97,
-                0.96,
-                0.93,
-                0.91,
-                0.99,
-                0.99,
-                0.98,
-                0.98,
-                0.95,
-                0.95
-              ],
-              [
-                0.99,
-                0.99,
-                0.99,
-                0.97,
-                0.95,
-                0.92,
-                0.4,
-                0.99,
-                0.99,
-                0.98,
-                0.98,
-                0.95,
-                0.95
-              ]
-            ]
-          },
-          "reference": {
-            "video": {
-              "width": 1080,
-              "height": 1920,
-              "fps": 29.97,
-              "frameCount": 1,
-              "durationSec": 0.033
-            },
-            "timeSec": [
-              0.0
-            ]
-          },
-          "referenceOverlay": {
-            "landmarks": [
-              [
-                [
-                  0.5,
-                  0.27
-                ],
-                [
-                  0.6,
-                  0.36
-                ],
-                [
-                  0.41,
-                  0.35
-                ],
-                [
-                  0.58,
-                  0.46
-                ],
-                [
-                  0.43,
-                  0.46
-                ],
-                [
-                  0.52,
-                  0.54
-                ],
-                [
-                  0.5,
-                  0.54
-                ],
-                [
-                  0.56,
-                  0.57
-                ],
-                [
-                  0.46,
-                  0.57
-                ],
-                [
-                  0.57,
-                  0.71
-                ],
-                [
-                  0.45,
-                  0.71
-                ],
-                [
-                  0.59,
-                  0.85
-                ],
-                [
-                  0.42,
-                  0.85
-                ]
-              ],
-              null
-            ]
-          },
-          "alignment": {
-            "path": [
-              [
-                0,
-                0
-              ]
-            ]
-          },
-          "timeSeries": [
-            {
-              "metricId": "LEAD_ARM_ANGLE",
-              "unit": "DEGREE",
-              "user": [
-                171.2,
-                170.8
-              ],
-              "reference": [
-                176.5,
-                null
-              ]
-            }
-          ],
-          "handPath": {
-            "user": {
-              "startFrame": 0,
-              "points": [
-                [
-                  0.01,
-                  0.01
-                ],
-                [
-                  0.0,
-                  0.02
-                ]
-              ]
-            },
-            "reference": {
-              "startFrame": 0,
-              "points": [
-                [
-                  0.02,
-                  0.01
-                ]
-              ]
-            }
-          }
-        }
-      ]
+      }
     }
   }
 }
