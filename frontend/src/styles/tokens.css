@@ -1,0 +1,128 @@
+/*
+  스윙 노트 design tokens
+  Concept: a printed golf scorecard / yardage book. Cool grey-green card stock, slate ink,
+  fairway green as the one brand colour, flag yellow only for "you are here" (selection, playhead).
+  Verdicts reuse scorecard marks (circle / square / double square) so colour is never the only cue.
+*/
+:root {
+  color-scheme: light;
+
+  /* base palette */
+  --paper: #eef1ec;        /* card stock */
+  --surface: #f9faf7;      /* printed panel */
+  --surface-2: #e4e9e2;    /* header rows, wells */
+  --ink: #1d2b33;          /* slate ink */
+  --ink-2: #4a5a62;
+  --ink-3: #75848a;
+  --rule: #c7d0c7;         /* scorecard grid lines */
+  --rule-strong: #9aa79c;
+  --fairway: #1f5b43;
+  --fairway-ink: #f3f6f1;
+  --flag: #e0b232;
+  --flag-soft: #f6e6b0;
+
+  /* verdict colours (text-safe on --surface, AA ≥ 4.5:1) */
+  --v-GOOD: #23704c;
+  --v-CAUTION: #94600c;
+  --v-NEEDS_WORK: #a93a26;
+  --v-INFO: #566770;
+  --v-UNAVAILABLE: #7b8680;
+  --v-GOOD-bg: #e0efe5;
+  --v-CAUTION-bg: #f6ecd6;
+  --v-NEEDS_WORK-bg: #f6e1dc;
+  --v-INFO-bg: #e5eaec;
+  --v-UNAVAILABLE-bg: #eceeec;
+
+  --ghost: #2f7fa6;
+  --chart-grid: #dde3dc;
+
+  /* overlay on video — fixed, read from canvas */
+  --ov-bone: #f5cf4a;
+  --ov-outline: rgba(12, 22, 18, 0.82);
+  --ov-ghost: #8fd6ff;
+  --ov-base: #ffffff;
+  --ov-measured: #ff8d6b;
+
+  /* type */
+  --font-body: 'IBM Plex Sans KR', 'Apple SD Gothic Neo', 'Noto Sans KR', system-ui, sans-serif;
+  --font-num: 'Barlow Condensed', 'IBM Plex Sans KR', system-ui, sans-serif;
+  --fs-xs: 0.75rem;
+  --fs-sm: 0.8125rem;
+  --fs-md: 0.9375rem;
+  --fs-lg: 1.125rem;
+  --fs-xl: 1.375rem;
+  --fs-2xl: 1.75rem;
+  --lh: 1.6;
+
+  /* space & shape: tight radius for printed cells, softer for panels */
+  --s-1: 4px;
+  --s-2: 8px;
+  --s-3: 12px;
+  --s-4: 16px;
+  --s-5: 24px;
+  --s-6: 32px;
+  --s-7: 48px;
+  --r-cell: 3px;
+  --r-panel: 10px;
+  --r-pill: 999px;
+  --measure: 40rem;
+  --tap: 44px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    color-scheme: dark;
+    --paper: #14211d;
+    --surface: #1b2a25;
+    --surface-2: #233630;
+    --ink: #e3ebe5;
+    --ink-2: #b2c0b8;
+    --ink-3: #85968d;
+    --rule: #30443c;
+    --rule-strong: #4a6158;
+    --fairway: #6cc196;
+    --fairway-ink: #0f1c17;
+    --flag: #f2c94c;
+    --flag-soft: #4a4020;
+    --v-GOOD: #74d0a0;
+    --v-CAUTION: #f0b85a;
+    --v-NEEDS_WORK: #ff8f78;
+    --v-INFO: #a9bac2;
+    --v-UNAVAILABLE: #8f9c95;
+    --v-GOOD-bg: #1f3b2e;
+    --v-CAUTION-bg: #3d3220;
+    --v-NEEDS_WORK-bg: #43281f;
+    --v-INFO-bg: #26343a;
+    --v-UNAVAILABLE-bg: #26302c;
+    --ghost: #8fd6ff;
+    --chart-grid: #2a3d36;
+  }
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --paper: #14211d;
+  --surface: #1b2a25;
+  --surface-2: #233630;
+  --ink: #e3ebe5;
+  --ink-2: #b2c0b8;
+  --ink-3: #85968d;
+  --rule: #30443c;
+  --rule-strong: #4a6158;
+  --fairway: #6cc196;
+  --fairway-ink: #0f1c17;
+  --flag: #f2c94c;
+  --flag-soft: #4a4020;
+  --v-GOOD: #74d0a0;
+  --v-CAUTION: #f0b85a;
+  --v-NEEDS_WORK: #ff8f78;
+  --v-INFO: #a9bac2;
+  --v-UNAVAILABLE: #8f9c95;
+  --v-GOOD-bg: #1f3b2e;
+  --v-CAUTION-bg: #3d3220;
+  --v-NEEDS_WORK-bg: #43281f;
+  --v-INFO-bg: #26343a;
+  --v-UNAVAILABLE-bg: #26302c;
+  --ghost: #8fd6ff;
+  --chart-grid: #2a3d36;
+}
