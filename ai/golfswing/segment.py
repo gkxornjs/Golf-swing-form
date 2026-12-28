@@ -39,6 +39,10 @@ ADDRESS_RADIUS = 0.10         # torso lengths: "left the rest position"
 IMPACT_HEIGHT_MARGIN = 0.15   # torso lengths above address hand height (minimum)
 IMPACT_RISE_FRACTION = 0.25   # ... or this share of the ADDRESS->TOP hand rise
 FINISH_RISE_FRACTION = 0.5    # follow-through peak must rise this share of the backswing rise
+FINISH_HIGH_FRACTION = 0.35   # finish pose: hands at least this share of the backswing rise above impact
+FINISH_SLOW_FRACTION = 0.15   # finish pose: hand speed below this share of the downswing peak ...
+FINISH_HOLD_SEC = 0.2         # ... for this long
+FINISH_SEARCH_SEC = 0.6       # fallback: slowest high-hands frame this long after the follow-through peak
 TOP_PLATEAU = 0.03            # torso lengths: frames this close to the max height are "the top"
 STILL_SPEED = 1.0             # torso lengths / s
 FULL_TOP_RISE = 1.6
@@ -190,26 +194,43 @@ def _find_impact(H: np.ndarray, top: int, addr: int, fps: float, n: int) -> int 
 
 def _find_finish(H: np.ndarray, v: np.ndarray, top: int, impact: int, fps: float,
                  addr: int | None = None) -> tuple[int, bool]:
-    """Returns (finish, captured).
+    """Returns (finish, captured): the start of the finish *pose* = hands high and slow.
 
-    finish = the earlier of (a) hand speed below 10% of the downswing peak for
-    0.2 s and (b) the first follow-through height peak that is at least half of
-    the ADDRESS->TOP hand rise above the impact height (a smaller bump right after
-    impact is wrist noise / motion blur, seen in the pro sample at +0.35).
+    1. settle: within the first hands-high stretch after IMPACT (hands at least
+       FINISH_HIGH_FRACTION of the ADDRESS->TOP hand rise above the impact height), the
+       first frame from which the hand speed stays below FINISH_SLOW_FRACTION of the
+       downswing peak for FINISH_HOLD_SEC (or until the clip ends, at least 3 frames).
+    2. no settle (continuous drills, arms dropped right away): within
+       FINISH_SEARCH_SEC after the first follow-through height peak, the slowest
+       frame that still has the hands high; else that peak.
+    3. neither: last frame, captured = False (FINISH_NOT_CAPTURED).
+
+    Phase-2 v0.3 used min(settle, follow-through peak), which picked the peak where the
+    hands swing through overhead (user clip: 0.2 s after impact, pelvis stance 0.87
+    instead of ~1.0 once the golfer holds the finish 0.5 s after impact).
     """
     n = len(H)
     hy = H[:, 1]
     vpk = float(v[top:min(n, impact + 4)].max())
-    hold = max(2, int(round(0.2 * fps)))
-    slow = v < 0.1 * vpk
-    settle = None
-    for f in range(impact + 1, n - hold + 1):
-        if slow[f:f + hold].all():
-            settle = f
-            break
+    rise = hy[top] - hy[addr] if addr is not None else 0.6
+    high = hy >= hy[impact] + max(0.3, FINISH_HIGH_FRACTION * rise)
+    slow = v < FINISH_SLOW_FRACTION * vpk
+    hold = max(2, int(round(FINISH_HOLD_SEC * fps)))
+    # only the first hands-high stretch after impact (the follow-through/finish); in a
+    # continuous drill the next backswing top is also "high and slow" but comes after the
+    # hands have dropped again
+    run = np.flatnonzero(high[impact + 1:])
+    if run.size:
+        r0 = impact + 1 + int(run[0])
+        r1 = r0
+        while r1 + 1 < n and high[r1 + 1]:
+            r1 += 1
+        for f in range(r0, r1 + 1):
+            end = min(r1 + 1, f + hold)
+            if (end - f == hold or (end == n and end - f >= 3)) and slow[f:end].all():
+                return f, True
     # follow-through peak (continuous drills never settle)
     k = max(2, int(round(0.1 * fps)))
-    rise = hy[top] - hy[addr] if addr is not None else 0.6
     min_follow = max(0.3, FINISH_RISE_FRACTION * rise)
     peak = None
     for f in range(impact + 1, n - 1):
@@ -219,10 +240,13 @@ def _find_finish(H: np.ndarray, v: np.ndarray, top: int, impact: int, fps: float
         if hy[f] >= hy[lo:hi].max() and hy[f] - hy[impact] > min_follow:
             peak = f
             break
-    options = [x for x in (settle, peak) if x is not None]
-    if not options:
+    if peak is None:
         return n - 1, False
-    return min(options), True
+    last = min(n, peak + int(round(FINISH_SEARCH_SEC * fps)) + 1)
+    cand = [f for f in range(peak, last) if high[f]]
+    if cand:
+        return min(cand, key=lambda f: (v[f], f)), True
+    return peak, True
 
 
 def _ordered(ev: dict[str, int]) -> bool:

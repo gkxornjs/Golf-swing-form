@@ -38,10 +38,10 @@ def test_pose_nulls_for_long_gaps(tmp_path):
     assert schemas.errors(doc, "pose") == []
 
 
-def test_reference_requires_ids():
-    seq, _ = build(make_swing(noise=0.001), kind="REFERENCE")
-    doc = seq.to_dict()
-    del doc["referenceSwingId"]
+def test_pose_schema_version_and_user_requires_analysis_id(user_seq):
+    doc = user_seq.to_dict()
+    assert doc["schemaVersion"] == "0.3.1" and doc["kind"] == "USER"
+    del doc["analysisId"]
     assert schemas.errors(doc, "pose")
 
 
@@ -52,56 +52,53 @@ def test_from_dict_rejects_major_version(user_seq):
         PoseSequence.from_dict(doc)
 
 
-def test_cli_synth_compare_render_build_reference(tmp_path, capsys):
+def test_cli_synth_analyze_render(tmp_path, capsys):
     d = tmp_path
     assert main(["synth", "-o", str(d), "--videos"]) == 0
     capsys.readouterr()
     out = d / "out"
     aid = str(uuid.uuid4())
-    assert main(["compare", "--user", str(d / "user_pose.json"), "--ref", str(d / "ref_pose.json"),
+    assert main(["analyze", "--pose", str(d / "user_pose.json"), "--baseline", str(d / "baseline_pose.json"),
                  "-o", str(out), "--analysis-id", aid]) == 0
     printed = json.loads(capsys.readouterr().out)
     assert printed["status"] == "COMPLETED"
+    assert set(printed["phaseScores"]) == {"ADDRESS", "TAKEAWAY", "TOP", "DOWNSWING", "IMPACT", "FINISH",
+                                           "WHOLE_SWING"}
+    assert "baselineSimilarity" in printed
     res = json.loads((out / "result.json").read_text(encoding="utf-8"))
     det = json.loads((out / "detail.json").read_text(encoding="utf-8"))
+    pose = json.loads((out / "pose.json").read_text(encoding="utf-8"))
     assert schemas.errors(res, "result") == [] and schemas.errors(det, "detail") == []
+    assert schemas.errors(pose, "pose") == [] and pose["analysisId"] == aid
     assert res["analysisId"] == aid and res["detailRef"]["key"] == f"results/{aid}/detail.json"
+    assert res["poseRef"]["key"] == f"results/{aid}/pose.json"
+    base = json.loads((d / "baseline_pose.json").read_text(encoding="utf-8"))
+    assert res["baselineComparison"]["baselineAnalysisId"] == base["analysisId"]
 
     r = d / "render"
-    assert main(["render", "--user-pose", str(d / "user_pose.json"), "--ref-pose", str(d / "ref_pose.json"),
-                 "--result-dir", str(out), "--user-video", str(d / "user_synth.mp4"),
-                 "--ref-video", str(d / "ref_synth.mp4"), "-o", str(r), "--height", "320"]) == 0
+    assert main(["render", "--result-dir", str(out), "--video", str(d / "user_synth.mp4"), "-o", str(r),
+                 "--height", "320"]) == 0
     capsys.readouterr()
-    assert (r / "metrics.png").stat().st_size > 10_000
-    assert (r / "side_by_side.mp4").stat().st_size > 1_000
+    assert (r / "summary.png").stat().st_size > 10_000
+    assert (r / "skeleton.mp4").stat().st_size > 1_000
 
-    # convert the user pose into a reference (no model needed) with manual events
-    ev = json.loads((d / "user_pose.json").read_text(encoding="utf-8"))["phases"]["events"]
-    ev_txt = ",".join(f"{k}={v}" for k, v in ev.items())
-    assert main(["build-reference", "--pose", str(d / "user_pose.json"), "--out-root", str(d / "refs"),
-                 "--club-type", "WEDGE", "--events", ev_txt]) == 0
-    seed = json.loads(capsys.readouterr().out)
-    pose_file = d / "refs" / seed["poseKey"]
-    doc = json.loads(pose_file.read_text(encoding="utf-8"))
-    assert schemas.errors(doc, "pose") == []
-    assert doc["kind"] == "REFERENCE" and doc["phases"]["source"] == "MANUAL"
-    assert doc["clubType"] == "WEDGE" and seed["sourceVideoKey"] is None
-    assert seed["poseKey"] == f"references/{seed['proGolferId']}/{seed['referenceSwingId']}/pose.json"
-    assert set(seed) == {"proGolferId", "referenceSwingId", "cameraView", "clubType", "handedness",
-                         "poseKey", "sourceVideoKey", "fps", "frameCount", "durationSec",
-                         "poseSchemaVersion"}
-    assert (pose_file.parent / "seed.json").exists()
+    # missing baseline file -> warning, not failure (same as the Lambda)
+    assert main(["analyze", "--pose", str(d / "user_pose.json"), "--baseline", str(d / "nope.json"),
+                 "-o", str(d / "out2")]) == 0
+    assert "BASELINE_NOT_FOUND" in json.loads(capsys.readouterr().out)["warnings"]
 
 
-def test_cli_compare_camera_mismatch_exit_code(tmp_path, capsys, user_seq, ref_seq):
-    up, rp = tmp_path / "u.json", tmp_path / "r.json"
-    user_seq.save(str(up))
-    ref_seq.save(str(rp))
-    code = main(["compare", "--user", str(up), "--ref", str(rp), "-o", str(tmp_path / "o"),
-                 "--camera-view", "DOWN_THE_LINE"])
+def test_cli_analyze_failure_exit_code(tmp_path, capsys):
+    sw = make_swing(width=160, height=240)
+    v = tmp_path / "v.mp4"
+    render_video(sw, str(v))
+    code = main(["analyze", "--video", str(v), "-o", str(tmp_path / "o"), "--camera-view", "FACE_ON",
+                 "--club-type", "IRON", "--max-seconds", "2", "--model", str(tmp_path / "unused.task")])
     assert code == 1
-    assert json.loads(capsys.readouterr().out)["errorCode"] == "CAMERA_VIEW_MISMATCH"
+    assert json.loads(capsys.readouterr().out)["errorCode"] == "VIDEO_TOO_LONG"
     assert os.listdir(tmp_path / "o") == ["error.json"]
+    # --video needs view and club
+    assert main(["analyze", "--video", str(v), "-o", str(tmp_path / "o2")]) == 2
 
 
 def test_cli_extract_requires_model(tmp_path, capsys):

@@ -198,52 +198,31 @@ def test_model_name():
     assert model_name("/m/pose_landmarker_full.task") == "pose_landmarker_full"
 
 
-def test_analyze_from_video_writes_result(screen_video, tmp_path, ref_seq):
+def test_analyze_from_video_writes_result(screen_video, tmp_path):
     sw, path = screen_video
-    ref_path = tmp_path / "ref.json"
-    ref_seq.save(str(ref_path))
     aid = str(uuid.uuid4())
-    out = P.analyze(str(tmp_path / "out"), analysis_id=aid, video_id=str(uuid.uuid4()),
-                    ref_path=str(ref_path), user_video=path, detector=FakeDetector(sw),
-                    camera_view="FACE_ON", crop=Crop(BORDER[0], BORDER[1], 360, 640))
+    out = P.analyze(str(tmp_path / "out"), analysis_id=aid, video_id=str(uuid.uuid4()), video=path,
+                    detector=FakeDetector(sw), camera_view="FACE_ON", club_type="IRON", handedness=None,
+                    crop=Crop(BORDER[0], BORDER[1], 360, 640))
     assert out.status == "COMPLETED"
+    assert sorted(os.listdir(tmp_path / "out")) == ["detail.json", "pose.json", "result.json"]
     res = json.loads((tmp_path / "out" / "result.json").read_text(encoding="utf-8"))
     assert schemas.errors(res, "result") == []
     assert "HANDEDNESS_ASSUMED" in {w["code"] for w in res["warnings"]}
     assert out.segmentation["confidence"] > 0.5
 
 
-def test_analyze_failure_writes_only_error(screen_video, tmp_path, ref_seq):
+def test_analyze_failure_writes_only_error(screen_video, tmp_path):
     sw, path = screen_video
-    ref_path = tmp_path / "ref.json"
-    ref_seq.save(str(ref_path))
     out_dir = tmp_path / "out"
     out_dir.mkdir()
     (out_dir / "result.json").write_text("{}")  # stale file from an earlier run
-    aid = str(uuid.uuid4())
-    out = P.analyze(str(out_dir), analysis_id=aid, video_id=str(uuid.uuid4()),
-                    ref_path=str(ref_path), user_video=path, detector=FakeDetector(sw),
-                    camera_view="FACE_ON", max_seconds=3.0)
+    aid, bid = str(uuid.uuid4()), str(uuid.uuid4())
+    out = P.analyze(str(out_dir), analysis_id=aid, video_id=str(uuid.uuid4()), video=path,
+                    detector=FakeDetector(sw), camera_view="FACE_ON", club_type="IRON", handedness="RIGHT",
+                    max_seconds=3.0, baseline_requested=True, baseline_analysis_id=bid)
     assert out.status == "FAILED" and out.error_code == "VIDEO_TOO_LONG"
     assert sorted(os.listdir(out_dir)) == ["error.json"]
     err = json.loads((out_dir / "error.json").read_text(encoding="utf-8"))
     assert schemas.errors(err, "error") == []
-    assert err["referenceSwingId"] == ref_seq.reference_swing_id
-
-
-@pytest.mark.parametrize("content,code", [
-    (None, "REFERENCE_NOT_FOUND"),
-    ("{not json", "REFERENCE_INVALID"),
-    (json.dumps({"schemaVersion": "9.0.0"}), "REFERENCE_INVALID"),
-])
-def test_reference_errors(tmp_path, user_seq, content, code):
-    ref = tmp_path / "ref.json"
-    if content is not None:
-        ref.write_text(content)
-    up = tmp_path / "user.json"
-    user_seq.save(str(up))
-    out = P.analyze(str(tmp_path / "o"), analysis_id=user_seq.analysis_id, video_id=str(uuid.uuid4()),
-                    ref_path=str(ref), user_pose=str(up))
-    assert out.error_code == code
-    err = json.loads((tmp_path / "o" / "error.json").read_text(encoding="utf-8"))
-    assert schemas.errors(err, "error") == []
+    assert err["baselineAnalysisId"] == bid

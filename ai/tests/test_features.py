@@ -32,9 +32,18 @@ def metrics(points, view="FACE_ON", hand="RIGHT", W=1000, H=1000):
 def test_metric_sets_per_view():
     assert set(Fe.metrics_for_view("FACE_ON")) == {
         "LEAD_ARM_ANGLE", "SPINE_SIDE_BEND", "SHOULDER_TILT", "SHOULDER_TURN_EST", "HIP_TURN_EST",
-        "LEAD_KNEE_FLEX", "TRAIL_KNEE_FLEX", "PELVIS_SWAY", "HEAD_SWAY"}
+        "LEAD_KNEE_FLEX", "TRAIL_KNEE_FLEX", "PELVIS_SWAY", "HEAD_SWAY", "HEAD_LIFT",
+        "PELVIS_STANCE_POSITION"}
     assert set(Fe.metrics_for_view("DOWN_THE_LINE")) == {
-        "LEAD_ARM_ANGLE", "SPINE_FORWARD_BEND", "LEAD_KNEE_FLEX", "TRAIL_KNEE_FLEX", "PELVIS_THRUST"}
+        "LEAD_ARM_ANGLE", "SPINE_FORWARD_BEND", "LEAD_KNEE_FLEX", "TRAIL_KNEE_FLEX", "PELVIS_THRUST",
+        "HEAD_LIFT"}
+
+
+def test_series_ids_match_result_schema_enum():
+    from golfswing import schemas
+
+    enum = schemas.result_schema()["$defs"]["seriesId"]["enum"]
+    assert set(Fe.SERIES) == set(enum)
 
 
 def test_straight_and_bent_lead_arm():
@@ -100,3 +109,20 @@ def test_target_sign():
     P[..., 1] *= -1
     assert Fe.target_sign(P, "RIGHT", "FACE_ON", 0) == 1.0
     assert Fe.target_sign(P, "LEFT", "FACE_ON", 0) == -1.0
+
+
+def test_head_lift_and_pelvis_stance_position():
+    W = H = 1000
+    a = pose_px(BASE)
+    up = {**BASE, **{C.NOSE: (500, 230), C.L_HIP: (560, 500), C.R_HIP: (500, 500)}}
+    img = np.concatenate([a, a, a, pose_px(up)])
+    m = Fe.compute_series(img, W, H, 200.0, "RIGHT", "FACE_ON", address=1)
+    assert m["HEAD_LIFT"][3] == pytest.approx(20 / 200)  # nose 20px higher -> +0.1 torso
+    # pelvis centre x 500 at address: trail ankle 460, lead ankle 540 -> 0.5; later 530 -> 0.875
+    assert m["PELVIS_STANCE_POSITION"][0] == pytest.approx(0.5)
+    assert m["PELVIS_STANCE_POSITION"][3] == pytest.approx(70 / 80)
+    # left-handed golfer: lead = right ankle, so the same pelvis is measured from the other side
+    ml = Fe.compute_series(img, W, H, 200.0, "LEFT", "FACE_ON", address=1)
+    assert ml["PELVIS_STANCE_POSITION"][3] == pytest.approx(1 - 70 / 80)
+    assert set(Fe.series_joints("PELVIS_STANCE_POSITION", "RIGHT")) == {C.L_HIP, C.R_HIP, C.L_ANKLE, C.R_ANKLE}
+    assert Fe.series_joints("LEAD_ARM_ANGLE", "LEFT") == [C.R_SHOULDER, C.R_ELBOW, C.R_WRIST]

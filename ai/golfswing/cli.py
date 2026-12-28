@@ -1,4 +1,4 @@
-"""Local CLI: python -m golfswing {extract,build-reference,compare,render,synth}.
+"""Local CLI: python -m golfswing {analyze,extract,handle,render,synth}.
 
 Exit codes: 0 = success (COMPLETED), 1 = handled failure (error.json written /
 AnalysisError), 2 = unexpected error or bad arguments.
@@ -10,7 +10,6 @@ import argparse
 import json
 import logging
 import os
-import shutil
 import sys
 import time
 import uuid
@@ -44,16 +43,36 @@ def _add_video_opts(p: argparse.ArgumentParser, model_required: bool) -> None:
 
 def _add_meta_opts(p: argparse.ArgumentParser, require_view: bool = True) -> None:
     p.add_argument("--camera-view", choices=C.CAMERA_VIEWS, required=require_view)
-    p.add_argument("--club-type", choices=C.CLUB_TYPES, help="default: DRIVER (extract), else from input")
-    p.add_argument("--handedness", choices=C.HANDEDNESS)
+    p.add_argument("--club-type", choices=C.CLUB_TYPES,
+                   help="selects club-specific rule ranges (WEDGE uses IRON ranges); "
+                        "required for analyze --video, extract default DRIVER")
+    p.add_argument("--handedness", choices=C.HANDEDNESS,
+                   help="omit -> RIGHT assumed + HANDEDNESS_ASSUMED warning (video input)")
 
 
 def build_parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(prog="golfswing", description="Golf swing pose comparison (local)")
+    ap = argparse.ArgumentParser(prog="golfswing", description="Golf swing rule-based diagnosis (local)")
     ap.add_argument("-v", "--verbose", action="store_true", help="stage logs (JSON lines) on stderr")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
-    p = sub.add_parser("extract", help="video -> pose.json (USER)")
+    p = sub.add_parser("analyze", help="video (or pose.json) [+ baseline pose.json] -> result folder "
+                       "(pose.json, detail.json, result.json | error.json)")
+    src = p.add_mutually_exclusive_group(required=True)
+    src.add_argument("--video", help="user swing video (needs --model / $GOLFSWING_POSE_MODEL)")
+    src.add_argument("--pose", help="existing pose.json instead of a video (model-free)")
+    p.add_argument("--baseline", help="previous analysis pose.json to compare with (optional)")
+    p.add_argument("--baseline-analysis-id", help="default: analysisId inside the baseline file")
+    p.add_argument("-o", "--out", required=True, help="output directory (plays output.prefix)")
+    p.add_argument("--analysis-id")
+    p.add_argument("--video-id")
+    p.add_argument("--prefix", help="logical S3 prefix for detailRef/poseRef keys (default results/{analysisId}/)")
+    p.add_argument("--rules", help="rule catalog JSON (default: $GOLFSWING_RULES_CATALOG or "
+                   "contracts/rules/swing-metrics.catalog.json)")
+    p.add_argument("--report", help="write swing-candidate report JSON here (video input)")
+    _add_video_opts(p, model_required=False)
+    _add_meta_opts(p, require_view=False)
+
+    p = sub.add_parser("extract", help="video -> pose.json (USER), for debugging")
     p.add_argument("video")
     p.add_argument("-o", "--out", required=True, help="output pose.json path")
     p.add_argument("--analysis-id")
@@ -61,56 +80,91 @@ def build_parser() -> argparse.ArgumentParser:
     _add_video_opts(p, model_required=False)
     _add_meta_opts(p)
 
-    p = sub.add_parser("build-reference", help="pro video (or pose.json) -> references/... + seed JSON")
-    src = p.add_mutually_exclusive_group(required=True)
-    src.add_argument("--video")
-    src.add_argument("--pose", help="convert an existing pose.json instead of running the model")
-    p.add_argument("--out-root", required=True,
-                   help="local root; files go to {out-root}/references/{proGolferId}/{referenceSwingId}/")
-    p.add_argument("--pro-golfer-id", help="existing pro (default: new UUID v4)")
-    p.add_argument("--reference-swing-id", help="default: new UUID v4")
-    p.add_argument("--copy-source", action="store_true",
-                   help="copy the video as source.{mp4|mov} next to pose.json")
-    p.add_argument("--source-description")
-    p.add_argument("--source-url")
-    p.add_argument("--report", help="write swing-candidate report JSON here")
-    _add_video_opts(p, model_required=False)
-    _add_meta_opts(p, require_view=False)
+    p = sub.add_parser("handle", help="run one analysis-request message against a local storage root "
+                       "(Lambda flow: {root}/{bucket}/{key})")
+    p.add_argument("message", help="request message JSON file (SQS body)")
+    p.add_argument("--storage-root", required=True)
+    p.add_argument("--media-bucket", help="expected bucket (S3_MEDIA_BUCKET); default: no bucket check")
+    p.add_argument("--model", default=os.environ.get("GOLFSWING_POSE_MODEL"))
+    p.add_argument("--rules")
+    p.add_argument("--attempt", type=int, default=1)
+    p.add_argument("--max-receive-count", type=int)
 
-    p = sub.add_parser("compare", help="user pose.json|video + reference pose.json -> result/detail or error")
-    p.add_argument("--user", required=True, help="user pose.json or video file")
-    p.add_argument("--ref", required=True, help="reference pose.json")
-    p.add_argument("-o", "--out", required=True, help="output directory (plays output.prefix)")
-    p.add_argument("--analysis-id")
-    p.add_argument("--video-id")
-    p.add_argument("--prefix", help="logical S3 prefix for detailRef.key (default results/{analysisId}/)")
-    p.add_argument("--no-pose", action="store_true", help="do not write the optional pose.json")
-    p.add_argument("--allow-user-reference", action="store_true",
-                   help="allow a USER pose.json as reference (noise-floor experiments)")
-    p.add_argument("--report", help="write swing-candidate report JSON here (video input)")
-    _add_video_opts(p, model_required=False)
-    _add_meta_opts(p, require_view=False)
-
-    p = sub.add_parser("render", help="side-by-side skeleton mp4 + metric chart PNG")
-    p.add_argument("--user-pose", required=True)
-    p.add_argument("--ref-pose", required=True)
-    p.add_argument("--result-dir", help="dir with result.json + detail.json (default: compute now)")
-    p.add_argument("--user-video")
-    p.add_argument("--ref-video")
-    p.add_argument("--user-crop")
-    p.add_argument("--ref-crop")
+    p = sub.add_parser("render", help="result summary PNG (phase scores) + skeleton overlay mp4")
+    p.add_argument("--result-dir", required=True, help="dir with result.json + detail.json")
+    p.add_argument("--video", help="original video for the skeleton overlay (else dark background)")
+    p.add_argument("--crop", help="x,y,w,h crop used at extraction (only to frame the overlay)")
     p.add_argument("-o", "--out-dir", required=True)
-    p.add_argument("--height", type=int, default=640)
+    p.add_argument("--height", type=int, default=720)
     p.add_argument("--slow", type=float, default=1.0, help="playback slow-down factor")
     p.add_argument("--no-video", action="store_true")
 
-    p = sub.add_parser("synth", help="write synthetic user/reference pose.json (no model needed)")
+    p = sub.add_parser("synth", help="write synthetic user/baseline pose.json (no model needed)")
     p.add_argument("-o", "--out-dir", required=True)
     p.add_argument("--videos", action="store_true", help="also render stick-figure mp4s")
     return ap
 
 
 # --------------------------------------------------------------------------- commands
+
+def cmd_analyze(a: argparse.Namespace) -> int:
+    analysis_id = _uuid(a.analysis_id)
+    view, club, hand = a.camera_view, a.club_type, a.handedness
+    pose = None
+    if a.pose:
+        pose = P.load_user_pose(a.pose)
+        view, club = view or pose.camera_view, club or pose.club_type
+        hand = hand or pose.handedness
+    elif not (view and club):
+        raise ValueError("--camera-view and --club-type are required with --video")
+    baseline = None
+    base_id = a.baseline_analysis_id
+    if a.baseline:
+        try:
+            with open(a.baseline, "rb") as f:
+                baseline = f.read()
+        except FileNotFoundError:
+            baseline = None  # -> BASELINE_NOT_FOUND warning, like the Lambda
+        if baseline is not None and not base_id:
+            try:
+                base_id = json.loads(baseline).get("analysisId")
+            except ValueError:
+                base_id = None
+    outcome = P.analyze(
+        a.out, analysis_id=analysis_id, video_id=_uuid(a.video_id), camera_view=view, club_type=club,
+        handedness=hand, video=a.video, pose=pose, baseline=baseline, baseline_requested=bool(a.baseline),
+        baseline_analysis_id=base_id, model=a.model, crop=Crop.parse(a.crop), start=a.start, end=a.end,
+        max_seconds=a.max_seconds, manual_events=parse_events(a.events) if a.events else None,
+        prefix=a.prefix, catalog=a.rules)
+    if a.report and outcome.segmentation:
+        with open(a.report, "w", encoding="utf-8") as f:
+            f.write(P.dump_json(outcome.segmentation))
+    print(P.dump_json(_outcome_summary(outcome, a.out)))
+    return 0 if outcome.status == "COMPLETED" else 1
+
+
+def _outcome_summary(outcome: P.AnalyzeOutcome, out_dir: str | None) -> dict:
+    out: dict = {"status": outcome.status, "files": outcome.files}
+    if outcome.error_code:
+        out["errorCode"] = outcome.error_code
+        return out
+    if out_dir:
+        with open(os.path.join(out_dir, "result.json"), encoding="utf-8") as f:
+            res = json.load(f)
+        s = res["summary"]
+        out["overallScore"] = s["overallScore"]
+        if s["overallScore"] is None:
+            out["overallUnavailableReason"] = s["overallUnavailableReason"]
+        out["phaseScores"] = {p["phaseId"]: p["score"] if p["score"] is not None else p["unavailableReason"]
+                              for p in s["phaseScores"]}
+        out["topImprovements"] = [f"{t['label']}: {t['verdictLabel']} {t['score']}점(-{t['deduction']})"
+                                  for t in s["topImprovements"]]
+        out["events"] = {e["event"]: e["timeSec"] for e in res["swing"]["events"]}
+        out["warnings"] = [w["code"] for w in res.get("warnings", [])]
+        if "baselineComparison" in res:
+            out["baselineSimilarity"] = res["baselineComparison"]["similarityScore"]
+    return out
+
 
 def cmd_extract(a: argparse.Namespace) -> int:
     ex = P.extract_sequence(
@@ -131,123 +185,32 @@ def cmd_extract(a: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_build_reference(a: argparse.Namespace) -> int:
-    pro_id = _uuid(a.pro_golfer_id)
-    swing_id = _uuid(a.reference_swing_id)
-    source = {k: v for k, v in (("description", a.source_description), ("url", a.source_url)) if v}
-    report: dict = {}
-    if a.video:
-        if not a.camera_view:
-            raise SystemExit("--camera-view is required with --video")
-        ex = P.extract_sequence(
-            a.video, model=a.model, kind="REFERENCE", camera_view=a.camera_view,
-            club_type=a.club_type or "DRIVER", handedness=a.handedness or "RIGHT", crop=Crop.parse(a.crop),
-            start=a.start, end=a.end, max_seconds=a.max_seconds,
-            manual_events=parse_events(a.events) if a.events else None, backend=a.backend,
-            pro_golfer_id=pro_id, reference_swing_id=swing_id, source=source or None)
-        seq = ex.sequence
-        report = {"stats": ex.stats, "segmentation": ex.segmentation.report(seq.times)}
-    else:
-        seq = P.load_user_pose(a.pose)
-        seq.kind = "REFERENCE"
-        seq.analysis_id = None
-        seq.pro_golfer_id, seq.reference_swing_id = pro_id, swing_id
-        if a.camera_view:
-            seq.camera_view = a.camera_view
-        if a.handedness:
-            seq.handedness = a.handedness
-        if a.club_type:
-            seq.club_type = a.club_type
-        if source:
-            seq.source = source
-        if a.events:
-            P.reassign_events(seq, parse_events(a.events))
-    base_key = f"references/{pro_id}/{swing_id}/"
-    out_dir = os.path.join(a.out_root, base_key)
-    os.makedirs(out_dir, exist_ok=True)
-    source_key = None
-    if a.copy_source:
-        src_video = a.video
-        if not src_video:
-            raise SystemExit("--copy-source needs --video")
-        ext = os.path.splitext(src_video)[1].lower().lstrip(".")
-        if ext not in ("mp4", "mov"):
-            raise SystemExit("source video must be .mp4 or .mov")
-        source_key = f"{base_key}source.{ext}"
-        shutil.copyfile(src_video, os.path.join(a.out_root, source_key))  # upload order: source first
-        seq.source_video = {"key": source_key,
-                            "contentType": "video/mp4" if ext == "mp4" else "video/quicktime"}
-    from golfswing import schemas
+def cmd_handle(a: argparse.Namespace) -> int:
+    from golfswing.handler import HandlerConfig, handle_message
+    from golfswing.storage import LocalStorage
 
-    schemas.validate(seq.to_dict(), "pose")
-    pose_key = f"{base_key}pose.json"
-    seq.save(os.path.join(a.out_root, pose_key))
-    seed = P.seed_record(seq, pose_key, source_key)
-    with open(os.path.join(out_dir, "seed.json"), "w", encoding="utf-8") as f:
-        f.write(P.dump_json(seed))
-    if a.report:
-        report["events"] = P.summarize_events(seq)
-        with open(a.report, "w", encoding="utf-8") as f:
-            f.write(P.dump_json(report))
-    print(P.dump_json(seed))
-    print(P.dump_json({"events": P.summarize_events(seq), "phasesSource": seq.phases_source}),
-          file=sys.stderr)
-    return 0
-
-
-def cmd_compare(a: argparse.Namespace) -> int:
-    analysis_id = _uuid(a.analysis_id)
-    is_pose = a.user.lower().endswith(".json")
-    outcome = P.analyze(
-        a.out, analysis_id=analysis_id, video_id=_uuid(a.video_id), ref_path=a.ref,
-        user_video=None if is_pose else a.user, user_pose=a.user if is_pose else None,
-        camera_view=a.camera_view, club_type=a.club_type, handedness=a.handedness, model=a.model,
-        crop=Crop.parse(a.crop), start=a.start, end=a.end, max_seconds=a.max_seconds,
-        manual_events=parse_events(a.events) if a.events else None, write_pose=not a.no_pose,
-        prefix=a.prefix, allow_user_reference=a.allow_user_reference)
-    if a.report and outcome.segmentation:
-        with open(a.report, "w", encoding="utf-8") as f:
-            f.write(P.dump_json(outcome.segmentation))
-    out = {"status": outcome.status, "files": outcome.files}
-    if outcome.error_code:
-        out["errorCode"] = outcome.error_code
-    else:
-        with open(os.path.join(a.out, "result.json"), encoding="utf-8") as f:
-            res = json.load(f)
-        s = res["summary"]
-        out["overallScore"] = s["overallScore"]
-        out["tempo"] = s["tempo"]
-        out["highlights"] = [h["message"] for h in s["highlights"]]
-        out["warnings"] = [w["code"] for w in res.get("warnings", [])]
-    print(P.dump_json(out))
+    with open(a.message, encoding="utf-8") as f:
+        body = f.read()
+    cfg = HandlerConfig(media_bucket=a.media_bucket, model=a.model, catalog=a.rules,
+                        max_receive_count=a.max_receive_count)
+    outcome = handle_message(body, LocalStorage(a.storage_root), cfg, attempt=a.attempt)
+    print(P.dump_json(_outcome_summary(outcome, None)))
     return 0 if outcome.status == "COMPLETED" else 1
 
 
 def cmd_render(a: argparse.Namespace) -> int:
     from golfswing import render as R
-    from golfswing.compare import CompareRequest, compare
-    from golfswing.sequence import PoseSequence
 
-    user = PoseSequence.load(a.user_pose)
-    ref = PoseSequence.load(a.ref_pose)
-    if a.result_dir:
-        with open(os.path.join(a.result_dir, "result.json"), encoding="utf-8") as f:
-            result = json.load(f)
-        with open(os.path.join(a.result_dir, "detail.json"), encoding="utf-8") as f:
-            detail = json.load(f)
-    else:
-        req = CompareRequest(analysis_id=user.analysis_id or str(uuid.uuid4()), video_id=str(uuid.uuid4()),
-                             camera_view=user.camera_view, club_type=user.club_type,
-                             user_handedness=user.handedness)
-        result, detail = compare(user, ref, req, allow_user_reference=True)
+    with open(os.path.join(a.result_dir, "result.json"), encoding="utf-8") as f:
+        result = json.load(f)
+    with open(os.path.join(a.result_dir, "detail.json"), encoding="utf-8") as f:
+        detail = json.load(f)
     os.makedirs(a.out_dir, exist_ok=True)
-    out = {"chart": R.render_charts(result, detail, os.path.join(a.out_dir, "metrics.png"))}
+    out = {"summary": R.render_summary(result, detail, os.path.join(a.out_dir, "summary.png"))}
     if not a.no_video:
         t0 = time.perf_counter()
-        out["video"] = R.render_video(user, ref, detail, os.path.join(a.out_dir, "side_by_side.mp4"),
-                                      user_video=a.user_video, ref_video=a.ref_video,
-                                      user_crop=Crop.parse(a.user_crop), ref_crop=Crop.parse(a.ref_crop),
-                                      height=a.height, slow=a.slow)
+        out["video"] = R.render_video(result, detail, os.path.join(a.out_dir, "skeleton.mp4"),
+                                      video=a.video, crop=Crop.parse(a.crop), height=a.height, slow=a.slow)
         out["videoSec"] = round(time.perf_counter() - t0, 1)
     print(P.dump_json(out))
     return 0
@@ -262,29 +225,28 @@ def cmd_synth(a: argparse.Namespace) -> int:
     ext = {"pipelineVersion": PIPELINE_VERSION, "mediapipeVersion": "synthetic", "model": "synthetic"}
     u_sw = make_swing(waggle_sec=1.5, noise=0.002, seed=1,
                       swings=[SwingSpec(top_deg=-130, backswing_sec=0.75, downswing_sec=0.3)])
-    r_sw = make_swing(swings=[SwingSpec(top_deg=-90, finish_deg=90), SwingSpec(top_deg=-155),
-                              SwingSpec(top_deg=-100)], continuous=True, noise=0.001, seed=2,
-                      width=1080, height=1920)
+    b_sw = make_swing(noise=0.002, seed=2, swings=[SwingSpec(top_deg=-150, backswing_sec=0.9,
+                                                             downswing_sec=0.26)])
     user, _ = build_sequence(raw_from_synthetic(u_sw), kind="USER", camera_view="FACE_ON",
                              club_type="IRON", handedness="RIGHT", extractor=ext,
                              analysis_id=str(uuid.uuid4()))
-    ref, seg = build_sequence(raw_from_synthetic(r_sw), kind="REFERENCE", camera_view="FACE_ON",
-                              club_type="IRON", handedness="RIGHT", extractor=ext,
-                              pro_golfer_id=str(uuid.uuid4()), reference_swing_id=str(uuid.uuid4()))
-    up, rp = os.path.join(a.out_dir, "user_pose.json"), os.path.join(a.out_dir, "ref_pose.json")
+    base, _ = build_sequence(raw_from_synthetic(b_sw), kind="USER", camera_view="FACE_ON",
+                             club_type="IRON", handedness="RIGHT", extractor=ext,
+                             analysis_id=str(uuid.uuid4()))
+    up, bp = os.path.join(a.out_dir, "user_pose.json"), os.path.join(a.out_dir, "baseline_pose.json")
     user.save(up)
-    ref.save(rp)
-    out = {"user": up, "ref": rp, "refSelectedSwing": seg.events, "refCandidates": len(seg.candidates)}
+    base.save(bp)
+    out = {"user": up, "baseline": bp, "userEvents": user.events, "baselineEvents": base.events}
     if a.videos:
         render_video(u_sw, os.path.join(a.out_dir, "user_synth.mp4"))
-        render_video(r_sw, os.path.join(a.out_dir, "ref_synth.mp4"))
-        out["videos"] = ["user_synth.mp4", "ref_synth.mp4"]
+        render_video(b_sw, os.path.join(a.out_dir, "baseline_synth.mp4"))
+        out["videos"] = ["user_synth.mp4", "baseline_synth.mp4"]
     print(P.dump_json(out))
     return 0
 
 
-COMMANDS = {"extract": cmd_extract, "build-reference": cmd_build_reference, "compare": cmd_compare,
-            "render": cmd_render, "synth": cmd_synth}
+COMMANDS = {"analyze": cmd_analyze, "extract": cmd_extract, "handle": cmd_handle, "render": cmd_render,
+            "synth": cmd_synth}
 
 
 def main(argv: list[str] | None = None) -> int:

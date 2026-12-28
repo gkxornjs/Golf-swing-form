@@ -243,6 +243,19 @@ AI 계약: [`swing-metrics.md`](../../../contracts/rules/swing-metrics.md)·[`sw
 | P2-12 | 프로 쇼츠 영상 형식 (AI, 반영함) | 쇼츠가 루프되어 3.6초에 장면이 끊기고 어드레스로 점프한다. 스무딩이 이 점프를 빠른 다운스윙처럼 만들었다 | 썸네일 차이로 컷을 찾아 컷 단위로 처리(13.1). 기준 영상 소스로 쇼츠 화면 녹화를 쓸 때는 루프·자막·UI가 흔하므로, 가능하면 원본 영상 1스윙 구간을 받는 것을 권장 | PM(기준 영상 확보 방식) |
 | P2-13 | `analysis-result` `summary.overallScore` (AI, 반영함) | 같은 프로의 두 스윙끼리도 기존 공식으로 약 30점 → 점수가 측정 잡음에 지배됨 | `100·exp(−max(0, d−0.4)/0.5)`로 변경(같은 프로 약 74, 사용자 56). 스키마 설명("휴리스틱 점수, 상대 비교용")은 그대로라 계약 변경 없음. **같은 사람이 같은 스윙을 2~3회 찍은 영상**이 있으면 보정 가능 — PM에게 촬영 요청 | 프론트 점수 안내 문구(실력 점수 아님) 유지 |
 
+## 9. 0.4.0 구현에서 발견 (AI 코드 업그레이드, 2026-12-28)
+
+> 계약 파일은 고치지 않았다(규칙 1·2). 구현은 현재 계약대로 동작하며, 아래는 계약 PR이 필요한 항목이다. 근거: `ai/docs/pipeline.md` 13.7.
+
+| # | 대상 | 발견 | 제안 | 영향 |
+|---|---|---|---|---|
+| P4-1 | `contracts/rules/swing-metrics.catalog.json` `metrics[].feedback` (AI 소유, patch) | `UNAVAILABLE` check에 넣을 지표별 문구가 없다(`checks[].feedback`은 minLength 1 필수). 구현은 `scoring.phaseUnavailableReasons.UNAVAILABLE`("…이 구간 지표를 측정하지 못했습니다")을 재사용한다 | 카탈로그 `scoring.checkUnavailableMessage`(공통 1개) 또는 `feedback.UNAVAILABLE`(지표별) 추가. 추가되면 코드는 그 값을 우선 쓰도록 바꾼다 | 프론트 문구(측정 불가 카드) |
+| P4-2 | `swing-metrics.md` 부록 A·4.8, `analysis-result.example.json` (AI 소유) | FINISH 이벤트 수정(`pipeline.md` 5절·12-5)으로 사용자 영상 FINISH가 6.80초(프레임 204) → **7.13초(214)**, `FINISH_BALANCE` 0.87 → **1.04**가 됐다(판정 GOOD·점수 100 동일, 종합 89 동일). 예시·부록 A·8절 4·4.8 신뢰도 설명이 옛 값을 말한다 | 계약 PR에서 예시의 `swing.events`·`swing.phases`(FOLLOW_THROUGH 198~214, 0.533초)·`FINISH_BALANCE` check(value 1.04, frame 214)를 갱신하고, 부록 A 비고·8절 4를 "해결(13.7)"로 바꾼다 | 없음(점수 동일). 프론트 목업이 예시 프레임을 쓰면 피니시 썸네일 위치 |
+| P4-3 | `swing-metrics.md` 4.1 / 결과 예시 `TEMPO_RATIO` | 정의는 `t` = `frames.timeSec`(소수 3자리)인데 예시는 프레임/fps로 계산해 3.1이다. 구현은 정의대로(그리고 pose.json만으로 재현되도록) timeSec를 써서 같은 영상이 **3.11**(1.034/0.333)이 된다. 예시 `swing.tempo.backswingSec` 1.033과도 1ms 어긋난다 | (a) 예시를 3.11·1.034로 갱신(권장, 정의 그대로) 또는 (b) 정의를 "프레임 수 / fps"로 바꿈 | 없음(판정 GOOD 동일) |
+| P4-4 | `swing-metrics.md` 2.5.1 / 결과 스키마 `check.value` | "정밀도로 반올림"의 반올림 방식이 값에는 적혀 있지 않다(점수는 2.5.5에서 0.5 올림). 구현은 값도 0.5 올림 | 2.5.1 표 아래에 "값 반올림도 0.5 올림(half up)" 한 줄 추가 | 백엔드·프론트 재계산 시 일치 |
+| P4-5 | `contracts/pose/pose-sequence.md` 2·5절 | 결과를 저장된 pose.json 정밀도(좌표 4자리·시각 3자리)로 계산하도록 바꿨다 → 같은 pose.json이 같은 결과를 재현하고 baseline의 "이전 값"이 그 분석 결과와 정확히 같다 | 8절 버전 규칙 옆에 "분석 결과는 이 파일의 값으로 계산되어 재현 가능" 문장 추가(형식 변경 없음). P2-1(스키마 이관)과 함께 처리 | AI만 |
+| P4-6 | 클라우드 Dockerfile·Lambda 설정 (클라우드 요청) | `pip install --no-deps mediapipe==1.2.3` 환경에서 Tasks API가 `certifi`를 import한다(없으면 모델 로드 시 `ModuleNotFoundError`). `ai/requirements.txt`에 `certifi`·`flatbuffers~=25.9`를 넣었다. 규칙 카탈로그·계약 스키마는 런타임에 파일로 읽는다 | 이미지 빌드: `contracts/rules/`·`contracts/messages/`를 이미지에 복사하고 `GOLFSWING_CONTRACTS_DIR`(또는 `GOLFSWING_RULES_CATALOG`) 지정, 모델은 `GOLFSWING_POSE_MODEL`. 핸들러 진입점 `golfswing.handler.lambda_handler`(Dockerfile은 4단계 AI 작업) | 클라우드 |
+
 ## 변경 이력
 
 | 날짜 | 내용 |
@@ -252,3 +265,4 @@ AI 계약: [`swing-metrics.md`](../../../contracts/rules/swing-metrics.md)·[`sw
 | 2026-12-21 | **0.2.1 정합성 조정**(오케스트레이터): C1~C5·B-1~B-6 해결됨 표시, B-2를 통일 규칙 문장으로, 스위퍼 이름·값 `APP_ANALYSIS_TIMEOUT`=`PT120M`, `durationSec` 변환 서술 정정, 프론트 전달 사항에 API 필드 이름(`failure.errorCode`) 반영 |
 | 2026-12-24 | **0.3.0 — 결정 004 전환**(6절): 규칙 기반 진단 계약(`swing-metrics.md` 0.1.0) 신설, 결과·실패·포즈 계약 0.3.0, 백엔드(요청 `reference` → 선택 `baseline`, 결과 응답 진단 중심, 에러 코드 정리, 카탈로그 API 불필요 의견)·클라우드(`results/*/pose.json` 읽기 권한, `pose.json` 상시 저장, `references/` 축소)·프론트·PM 요청 |
 | 2026-12-28 | **결정 005 반영**(7절): 결과 0.4.0·규칙 0.2.0(한글 판정 문구 `verdictLabel`, 스윙 구간 7개, 규칙·구간·종합 점수) 요약, 백엔드 요청 BE-005-1~7(OpenAPI 결과·카탈로그 사본, 결과 0.4.x 수용과 배포 순서, 점수 비교 범위), 프론트 전달, PM 요청(점수 계수·구간 매핑·실패 스키마 버전 줄) |
+| 2026-12-28 | **0.4.0 AI 코드 업그레이드**(9절): 카탈로그 측정불가 문구(P4-1), FINISH 수정에 따른 예시·부록 A 갱신(P4-2), 템포 계산 기준(P4-3), 값 반올림 방식(P4-4), pose.json 재현성(P4-5), 이미지 의존성·카탈로그 경로(P4-6) |

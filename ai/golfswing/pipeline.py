@@ -1,15 +1,14 @@
-"""High-level steps shared by the CLI (and later the Lambda handler)."""
+"""High-level steps shared by the CLI and the message handler (Lambda flow)."""
 
 from __future__ import annotations
 
 import json
 import logging
 import math
-import os
 import time
 import traceback
-from dataclasses import dataclass
-from typing import Any
+from dataclasses import dataclass, field
+from typing import Any, Callable
 
 import numpy as np
 
@@ -18,11 +17,14 @@ from golfswing import constants as C
 from golfswing import normalize as N
 from golfswing import schemas
 from golfswing import segment as S
-from golfswing.compare import CompareRequest, compare
+from golfswing.baseline import load_baseline
+from golfswing.catalog import Catalog, load_catalog
 from golfswing.errors import AnalysisError
+from golfswing.report import ReportRequest, build_report
 from golfswing.result_writer import (clear_outputs, default_prefix, error_doc, write_error,
                                      write_success)
 from golfswing.sequence import PoseSequence, build_sequence
+from golfswing.storage import Sink
 from golfswing.video_io import Crop, check_video_limits, probe_video
 
 log = logging.getLogger("golfswing")
@@ -47,13 +49,15 @@ def extract_sequence(video: str, *, model: str | None = None, detector: Any = No
                      start: float | None = None, end: float | None = None,
                      max_seconds: float = C.MAX_VIDEO_SECONDS,
                      manual_events: dict[str, int] | None = None, backend: str | None = None,
-                     **ids: Any) -> ExtractResult:
+                     checkpoint: Callable[[], None] | None = None, **ids: Any) -> ExtractResult:
     """Video -> cleaned, normalized, segmented PoseSequence."""
     from golfswing.pose_extract import MediaPipeDetector, extract_raw, mediapipe_version, model_name
 
     t0 = time.perf_counter()
     info = probe_video(video)
     check_video_limits(info, start=start, end=end, max_seconds=max_seconds)
+    if checkpoint:
+        checkpoint()
     log_stage("probe", t0, width=info.width, height=info.height, fps=info.source_fps,
               durationSec=round(info.duration_sec, 3), backend=info.backend)
     own = detector is None
@@ -74,6 +78,8 @@ def extract_sequence(video: str, *, model: str | None = None, detector: Any = No
         if own:
             detector.close()
     log_stage("pose", t0, **stats.as_dict())
+    if checkpoint:
+        checkpoint()
     if raw.times.size:
         dur = float(raw.times[-1] - raw.times[0]) + 1.0 / max(raw.fps, 1.0)
         if dur > max_seconds + 0.5:
@@ -103,23 +109,6 @@ def reassign_events(seq: PoseSequence, events: dict[str, int], source: str = "MA
     return seq
 
 
-def load_reference(path: str) -> PoseSequence:
-    if not os.path.isfile(path):
-        raise AnalysisError("REFERENCE_NOT_FOUND", detail={"path": os.path.basename(path)})
-    try:
-        with open(path, encoding="utf-8") as f:
-            doc = json.load(f)
-    except (OSError, json.JSONDecodeError) as e:
-        raise AnalysisError("REFERENCE_INVALID", detail={"reason": type(e).__name__}) from e
-    errs = schemas.errors(doc, "pose")
-    if errs:
-        raise AnalysisError("REFERENCE_INVALID", detail={"schemaErrors": len(errs), "first": errs[0][:200]})
-    try:
-        return PoseSequence.from_dict(doc)
-    except (ValueError, KeyError, TypeError) as e:
-        raise AnalysisError("REFERENCE_INVALID", detail={"reason": str(e)[:200]}) from e
-
-
 def load_user_pose(path: str) -> PoseSequence:
     with open(path, encoding="utf-8") as f:
         doc = json.load(f)
@@ -133,94 +122,100 @@ class AnalyzeOutcome:
     files: list[str]
     error_code: str | None = None
     segmentation: dict | None = None
+    warnings: list[str] = field(default_factory=list)
 
 
-def analyze(out_dir: str, *, analysis_id: str, video_id: str, ref_path: str,
-            user_video: str | None = None, user_pose: str | None = None,
-            camera_view: str | None = None, club_type: str | None = None,
-            handedness: str | None = None, model: str | None = None, detector: Any = None,
+Deadline = Callable[[], None]
+
+
+def analyze(sink: Sink | str, *, analysis_id: str, video_id: str, camera_view: str, club_type: str,
+            handedness: str | None, video: str | None = None, pose: str | PoseSequence | None = None,
+            baseline: Any = None, baseline_requested: bool = False,
+            baseline_analysis_id: str | None = None, model: str | None = None, detector: Any = None,
             crop: Crop | None = None, start: float | None = None, end: float | None = None,
             max_seconds: float = C.MAX_VIDEO_SECONDS, manual_events: dict[str, int] | None = None,
-            write_pose: bool = True, prefix: str | None = None,
-            allow_user_reference: bool = False, validate: bool = True) -> AnalyzeOutcome:
-    """Local equivalent of one Lambda invocation: always ends with result.json or error.json."""
-    t0 = time.perf_counter()
+            prefix: str | None = None, catalog: Catalog | str | None = None, validate: bool = True,
+            started_at: float | None = None, checkpoint: Deadline | None = None,
+            attempt: int | None = None, reraise_internal: bool = True) -> AnalyzeOutcome:
+    """One analysis = one Lambda invocation (pipeline.md 1). Always ends with result.json
+    (pose -> detail -> result) or error.json.
+
+    Input: ``video`` (needs ``model`` or ``detector``) or an existing ``pose`` (pose.json
+    path or PoseSequence, model-free). ``baseline``: bytes/str/dict of the baseline pose.json,
+    or None when ``baseline_requested`` and it could not be read (-> BASELINE_NOT_FOUND).
+    ``sink``: output directory or a storage sink (plays ``output.prefix``).
+    """
+    t0 = started_at if started_at is not None else time.perf_counter()
     prefix = prefix or default_prefix(analysis_id)
-    clear_outputs(out_dir)
-    ref_swing_id = None
-    pipeline_info = {"pipelineVersion": PIPELINE_VERSION}
+    if isinstance(sink, str):
+        clear_outputs(sink)
+    pipeline_info: dict[str, str] = {"pipelineVersion": PIPELINE_VERSION}
+    tick = checkpoint or (lambda: None)
     try:
-        ref = load_reference(ref_path)
-        ref_swing_id = ref.reference_swing_id
-        log_stage("reference", t0, frames=ref.frame_count)
+        cat = catalog if isinstance(catalog, Catalog) else load_catalog(catalog)
         seg_report = None
-        if user_pose:
-            user = load_user_pose(user_pose)
-            hand = handedness or user.handedness
-            req_hand: str | None = hand  # the pose file already records a handedness
-            view = camera_view or user.camera_view
-            club = club_type or user.club_type
+        if pose is not None:
+            user = (PoseSequence.from_dict(pose.to_dict()) if isinstance(pose, PoseSequence)
+                    else load_user_pose(pose))
             if manual_events:
                 user = reassign_events(user, manual_events)
         else:
-            if not user_video:
-                raise ValueError("user_video or user_pose is required")
-            hand = handedness or "RIGHT"
-            req_hand = handedness  # None -> RIGHT + HANDEDNESS_ASSUMED
-            view = camera_view or ref.camera_view
-            club = club_type or ref.club_type
-            if view != ref.camera_view:  # fail before the expensive part
-                raise AnalysisError("CAMERA_VIEW_MISMATCH", detail={"requested": view,
-                                                                    "reference": ref.camera_view})
-            ex = extract_sequence(user_video, model=model, detector=detector, kind="USER",
-                                  camera_view=view, club_type=club, handedness=hand, crop=crop,
-                                  start=start, end=end, max_seconds=max_seconds,
-                                  manual_events=manual_events, analysis_id=analysis_id)
-            user = ex.sequence
+            if not video:
+                raise ValueError("video or pose is required")
+            ex = extract_sequence(video, model=model, detector=detector, kind="USER",
+                                  camera_view=camera_view, club_type=club_type,
+                                  handedness=handedness or "RIGHT", crop=crop, start=start, end=end,
+                                  max_seconds=max_seconds, manual_events=manual_events,
+                                  analysis_id=analysis_id, checkpoint=tick)
+            # analyse what is stored: pose.json precision (4 decimals) -> the result can be
+            # recomputed exactly from pose.json (also when it is used as a later baseline)
+            user = PoseSequence.from_dict(ex.sequence.to_dict())
             seg_report = ex.segmentation.report(user.times)
+        tick()
+        user.analysis_id = analysis_id
+        user.kind = "USER"
+        user.camera_view, user.club_type = camera_view, club_type
+        user.handedness = handedness or "RIGHT"
         pipeline_info = {"pipelineVersion": PIPELINE_VERSION,
                          "mediapipeVersion": user.extractor.get("mediapipeVersion", "unknown"),
                          "model": user.extractor.get("model", "unknown")}
-        user.analysis_id = analysis_id
-        user.kind = "USER"
-        req = CompareRequest(analysis_id=analysis_id, video_id=video_id, camera_view=view,
-                             club_type=club, user_handedness=req_hand, started_at=t0)
-        result, detail = compare(user, ref, req, allow_user_reference=allow_user_reference)
-        log_stage("compare", t0, score=result["summary"]["overallScore"])
-        files = write_success(out_dir, prefix, result, detail,
-                              user.to_dict() if write_pose else None, validate=validate)
+        base_seq, base_warn = None, []
+        if baseline is not None or baseline_requested:
+            bl = load_baseline(baseline, expected_analysis_id=baseline_analysis_id, camera_view=camera_view)
+            base_seq = bl.sequence
+            if bl.warning:
+                base_warn.append(bl.warning)
+                log_stage("baseline", t0, warning=bl.warning, reason=bl.detail)
+            else:
+                log_stage("baseline", t0, frames=base_seq.frame_count)
+        req = ReportRequest(analysis_id=analysis_id, video_id=video_id, camera_view=camera_view,
+                            club_type=club_type, handedness=handedness, started_at=t0)
+        result, detail = build_report(user, req, cat, base_seq, base_warn)
+        s = result["summary"]
+        log_stage("rules", t0, overallScore=s["overallScore"],
+                  phaseScores=json.dumps({p["phaseId"]: p["score"] for p in s["phaseScores"]}))
+        tick()
+        files = write_success(sink, prefix, result, detail, user.to_dict(), validate=validate)
         log_stage("write", t0, files=len(files))
-        return AnalyzeOutcome("COMPLETED", files, segmentation=seg_report)
+        return AnalyzeOutcome("COMPLETED", files, segmentation=seg_report,
+                              warnings=[w["code"] for w in result["warnings"]])
     except AnalysisError as e:
-        doc = error_doc(analysis_id, e, video_id=video_id, reference_swing_id=ref_swing_id,
-                        processing_ms=int((time.perf_counter() - t0) * 1000), pipeline=pipeline_info)
-        p = write_error(out_dir, doc, validate=validate)
+        doc = error_doc(analysis_id, e, video_id=video_id, baseline_analysis_id=baseline_analysis_id,
+                        processing_ms=int((time.perf_counter() - t0) * 1000), pipeline=pipeline_info,
+                        attempt=attempt)
+        p = write_error(sink, doc, validate=validate)
         log_stage("failed", t0, errorCode=e.code)
         return AnalyzeOutcome("FAILED", [p], error_code=e.code)
-    except Exception as e:  # noqa: BLE001 - mirror the Lambda's last-attempt behaviour
+    except Exception as e:  # noqa: BLE001 - local CLI mirrors the Lambda's last-attempt behaviour
+        if not reraise_internal:
+            raise
         err = AnalysisError("INTERNAL_ERROR", detail={"exception": type(e).__name__})
-        doc = error_doc(analysis_id, err, video_id=video_id, reference_swing_id=ref_swing_id,
-                        processing_ms=int((time.perf_counter() - t0) * 1000), pipeline=pipeline_info)
-        write_error(out_dir, doc, validate=validate)
+        doc = error_doc(analysis_id, err, video_id=video_id, baseline_analysis_id=baseline_analysis_id,
+                        processing_ms=int((time.perf_counter() - t0) * 1000), pipeline=pipeline_info,
+                        attempt=attempt)
+        write_error(sink, doc, validate=validate)
         log.error(traceback.format_exc())
         raise
-
-
-def seed_record(seq: PoseSequence, pose_key: str, source_key: str | None) -> dict:
-    """pose-sequence.md section 9 seed JSON."""
-    return {
-        "proGolferId": seq.pro_golfer_id,
-        "referenceSwingId": seq.reference_swing_id,
-        "cameraView": seq.camera_view,
-        "clubType": seq.club_type,
-        "handedness": seq.handedness,
-        "poseKey": pose_key,
-        "sourceVideoKey": source_key,
-        "fps": round(float(seq.fps), 3),
-        "frameCount": seq.frame_count,
-        "durationSec": round(seq.duration_sec, 3),
-        "poseSchemaVersion": seq.schema_version,
-    }
 
 
 def summarize_events(seq: PoseSequence) -> dict:

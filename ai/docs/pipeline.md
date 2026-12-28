@@ -1,4 +1,4 @@
-# AI 분석 파이프라인 설계 (v0.4, 결정 004·005 반영)
+# AI 분석 파이프라인 설계 (v0.4.1, 결정 004·005 반영)
 
 사용자 스윙 영상 1개를 받아 포즈를 추출하고, 스윙 구간을 나눈 뒤 **지표별 일반 범위 규칙으로 진단(판정·피드백)** 한 결과 JSON을 만드는 과정이다. 요청에 이전 분석(baseline)이 있으면 그 포즈 시퀀스와 DTW로 정렬해 **이전 내 스윙과의 차이**를 덤으로 계산한다.
 관련 계약: [`contracts/rules/swing-metrics.catalog.json`](../../contracts/rules/swing-metrics.catalog.json)(진단 규칙 기계용 원본, 설명본 [`swing-metrics.md`](../../contracts/rules/swing-metrics.md)), [`contracts/pose/pose-sequence.md`](../../contracts/pose/pose-sequence.md), [`contracts/messages/analysis-result.schema.json`](../../contracts/messages/analysis-result.schema.json)(성공), [`contracts/messages/analysis-error.schema.json`](../../contracts/messages/analysis-error.schema.json)(실패), 입력은 백엔드 소유 [`contracts/messages/analysis-request.schema.json`](../../contracts/messages/analysis-request.schema.json)
@@ -58,7 +58,7 @@ SQS 메시지 수신 (analysisId, video{bucket,key}, output{bucket,prefix}, came
 - baseline은 요청마다 다르므로 캐시하지 않는다. 읽기 권한은 `results/*/pose.json` GET만 필요하다(클라우드 요청).
 - baseline 단계의 실패는 분석 실패로 만들지 않는다(1.1 표 마지막 행). 진단이 핵심 기능이고 비교는 덤이기 때문이다.
 - baseline은 두 층에서 확인한다: 백엔드가 분석 요청 시 422(BASELINE_NOT_FOUND·BASELINE_NOT_COMPLETED·BASELINE_VIEW_MISMATCH·BASELINE_POSE_UNAVAILABLE)로 사전 검증하고, 통과한 뒤에도 Lambda 실행 시점에 baseline pose.json을 읽지 못하거나 형식·촬영 각도가 맞지 않으면 분석을 실패시키지 않고 비교만 건너뛰어 result.json 경고(BASELINE_*)로 알린다. 백엔드는 baseline 결과의 `schemaVersion`이 0.3.0 이상(= 0.3 이후 Lambda가 만든 COMPLETED 분석, `pose.json` 보장)인 분석만 baseline으로 보낸다. 요청의 baseline 필드는 `baseline{analysisId, bucket, key}`(요청 스키마 0.3.x)로 1절 흐름의 입력과 같다.
-- 이전 0.2 설계의 프로 기준 시퀀스 배치(`references/`)는 보류(004 D3). 코드(배치 CLI)는 남겨 두되 1차 배포 경로에서 쓰지 않는다.
+- 이전 0.2 설계의 프로 기준 시퀀스 배치(`references/`)는 보류(004 D3). 배치 CLI(`build-reference`)는 v0.4.1에서 제거했다(재도입 시 git 이력에서 복원, `pose.json` 형식의 `kind: REFERENCE`는 그대로 읽힌다).
 
 ## 2. 영상 디코딩과 프레임 샘플링
 
@@ -141,12 +141,12 @@ MediaPipe의 left/right는 **사람 기준(해부학적)** 좌우다.
 | **ADDRESS** | TOP 이전으로 거슬러 가며, H가 "정지 위치"(TOP 이전 구간 처음 0.5초의 H 중앙값)에서 0.1·S 이상 벗어나기 시작한 프레임(테이크어웨이 시작) 바로 전 프레임. 정지 구간이 없으면 창 시작 프레임 + 경고. |
 | **TAKEAWAY_END** | ADDRESS~TOP 사이에서 H.y가 처음으로 `H.y(ADDRESS) + 0.4·(H.y(TOP) − H.y(ADDRESS))`를 넘는 프레임. (대략 손이 허리 높이를 지나는 시점. "리드 팔 지면 평행"을 직접 쓰지 않는 이유: DOWN_THE_LINE에서 리드 팔이 몸에 가려 불안정) |
 | **IMPACT** | TOP 이후, H.y가 처음으로 H.y(ADDRESS) + 0.15 이하로 내려온 프레임을 찾고, 그 ±3프레임 안에서 H와 어드레스 손 위치의 거리가 최소인 프레임. 해당 범위에서 손 속도가 상위 20% 안이어야 유효(아니면 경고). |
-| **FINISH** | IMPACT 이후 v(t)가 처음으로 피크 속도의 10% 아래로 떨어져 0.2초 이상 유지되는 시작 프레임. 영상이 먼저 끝나면 마지막 프레임 + 경고(`FINISH_NOT_CAPTURED`). |
+| **FINISH** | 피니시 **자세**: IMPACT 이후 손이 높은 첫 구간(임팩트 높이 + 백스윙 손 상승의 35% 이상) 안에서, 손 속도가 다운스윙 피크의 15% 아래로 0.2초 이상 유지되는 시작 프레임. 없으면(연속 드릴 등) 첫 팔로스루 정점 뒤 0.6초 안에서 손이 높은 가장 느린 프레임. 둘 다 없으면 마지막 프레임 + 경고(`FINISH_NOT_CAPTURED`). (v0.4.1 변경, 13.7) |
 
 - 순서 검증: ADDRESS < TAKEAWAY_END < TOP < IMPACT ≤ FINISH 이고, 백스윙(ADDRESS→TOP) 0.4~2.0초, 다운스윙(TOP→IMPACT) 0.15~0.6초 범위를 벗어나면 `SWING_NOT_DETECTED`.
 - 구간(phase)은 이벤트 사이 구간이다: `TAKEAWAY`[ADDRESS, TAKEAWAY_END], `BACKSWING`[TAKEAWAY_END, TOP], `DOWNSWING`[TOP, IMPACT], `FOLLOW_THROUGH`[IMPACT, FINISH].
 - 키프레임 비교는 ADDRESS / TOP / IMPACT / FINISH 4개 시점에서 한다(TAKEAWAY_END는 경계용).
-- 사용자 시퀀스(따라서 baseline도)는 항상 자동 분할(`phases.source: AUTO`)이다. FINISH가 팔로스루 도중으로 이르게 잡히는 사례가 있다(실측: 임팩트 0.2초 뒤) → 12절 열린 문제.
+- 사용자 시퀀스(따라서 baseline도)는 항상 자동 분할(`phases.source: AUTO`)이다. FINISH가 팔로스루 도중으로 이르게 잡히던 문제(실측: 임팩트 0.2초 뒤)는 v0.4.1에서 고쳤다(13.7).
 
 ## 6. 특징 추출
 
@@ -297,7 +297,7 @@ Lambda는 메모리에 비례해 CPU를 받는다(1,769MB ≈ 1 vCPU). MediaPipe
 2. FACE_ON 회전 추정치(`*_TURN_EST`)가 쓸 만한지 — 아니면 시계열에서도 제거.
 3. `similarityScore` 보정 상수 d₀(본인 영상끼리 비교로 보정).
 4. 같은 사람이 같은 스윙을 두 번 찍었을 때 지표 차이(측정 노이즈 바닥)를 재서, 규칙의 CAUTION 띠와 baseline 비교의 "차이 없음" 기준을 정한다.
-5. FINISH 이벤트가 이르게 잡히는 문제(실측: 임팩트 0.2초 뒤 → 골반 위치 0.87, 0.5초 뒤에는 1.00). `FINISH_BALANCE` 판정 품질에 직접 영향 — "손 속도 10% 미만 0.2초 유지" 조건 보강 검토.
+5. ~~FINISH 이벤트가 이르게 잡히는 문제~~ → v0.4.1에서 "손이 높고 느려진 피니시 자세"로 수정(13.7, 사용자 영상 6.80초 → 7.13초, 골반 위치 0.87 → 1.04). 남은 점: 피니시를 0.2초도 유지하지 않고 바로 팔을 내리는 스윙은 팔로스루 정점 기반 대체 규칙을 쓴다(실영상 미검증).
 6. 카메라 기울기 보정(어드레스 양 발목 선 기준) — 기울기 지표(`SHOULDER_TILT_ADDRESS`, `SPINE_TILT_IMPACT`, `SPINE_FORWARD_BEND_ADDRESS`)에 1:1로 더해지는 오차.
 7. 규칙 범위의 근거 B·C 지표를 실제 사용자 데이터로 보정(`swing-metrics.md` 8절).
 8. 점수 계수(CAUTION 40점·NEEDS_WORK 60점·바닥 d = 2)와 구간 가중치는 AI 설계값이다. 4번의 노이즈 바닥 측정 때 같은 스윙 반복 촬영의 종합·구간 점수 변동폭도 함께 재서 화면에 "±N점 오차 가능"을 표시할지 정한다.
@@ -305,7 +305,7 @@ Lambda는 메모리에 비례해 CPU를 받는다(1,769MB ≈ 1 vCPU). MediaPipe
 
 ## 13. 2단계 구현 메모 (로컬 CLI, `ai/golfswing/`)
 
-> 이 절은 계약 0.2.x(프로 비교) 기준으로 구현한 1차 코드의 기록이다. 규칙 평가(6.1)·구간 점수(6.2)는 아직 코드에 반영되지 않았다.
+> 13.1~13.6은 계약 0.2.x(프로 비교) 기준 1차 구현의 기록이다. 0.4.0(규칙 평가 6.1·점수 6.2·baseline 비교) 구현은 13.7.
 
 
 설계와 달라졌거나 구체화한 부분만 적는다. 사용법은 [`ai/README.md`](../README.md). 13.2~13.5는 실제 영상 2개(사용자 정면 720×1280 HEVC 7.6초, 프로 쇼츠 화면 촬영 1080×1920 8.1초)와 `pose_landmarker_full.task`로 확인한 결과다.
@@ -317,7 +317,7 @@ Lambda는 메모리에 비례해 CPU를 받는다(1,769MB ≈ 1 vCPU). MediaPipe
 - **TOP**: 손 높이 최대점 주변 ±0.03 몸통 이내 연속 구간에서 손 속도 최소 프레임(5절 "같은 높이면 속도 최소" 규칙).
 - **ADDRESS**: 직전 정점(또는 컷) 이후 손이 가장 낮은 점을 정지 위치 초기값으로 두고, TOP 전에 그 위치 0.1 몸통 안에 있던 마지막 프레임을 찾은 뒤, 속도가 줄어드는 동안 최대 0.3초 거슬러 올라가 움직임 시작점으로 맞춘다. 직전 0.3초 손 속도 80분위가 1.0 몸통/초를 넘거나 시작이 포착되지 않으면 `ADDRESS_NOT_STABLE`.
 - **IMPACT**: 기준 높이를 `ADDRESS + max(0.15, 0.25·손 상승)`으로 완화. 프로는 임팩트 손 높이가 어드레스보다 0.24 몸통 높아(핸드 퍼스트·골반 회전) 고정 0.15로는 임팩트를 못 찾았다.
-- **FINISH**: "속도가 다운스윙 피크의 10% 아래로 0.2초 유지" 또는 "임팩트 대비 (백스윙 손 상승의 50%) 이상 올라간 첫 손 높이 정점" 중 먼저 오는 프레임. 임팩트 직후 손목 블러로 생기는 +0.35 정도의 작은 봉우리를 피니시로 잡던 문제를 막는다. 둘 다 없으면 마지막 프레임 + `FINISH_NOT_CAPTURED`.
+- **FINISH**(0.2.x 구현, 13.7에서 교체): "속도가 다운스윙 피크의 10% 아래로 0.2초 유지" 또는 "임팩트 대비 (백스윙 손 상승의 50%) 이상 올라간 첫 손 높이 정점" 중 먼저 오는 프레임. 임팩트 직후 손목 블러로 생기는 +0.35 정도의 작은 봉우리를 피니시로 잡던 문제를 막았지만, 정상 스윙에서도 손이 머리 위를 지나는 팔로스루 정점(사용자 6.80초)을 피니시로 잡았다.
 - **손 신호**: 이벤트 검출용 손 중점은 손목을 각각 보간한 뒤 평균한다(한쪽 손목이 가려질 때 "양손 평균 → 한 손"으로 바뀌며 생기던 가짜 급변 제거).
 - **품질 게이트(4절 수정)**: (1) 영상 전체: 사람 검출 60% 이상, 어깨·골반 결측 50% 이하. (2) 선택된 스윙 ADDRESS ~ IMPACT+0.2초: 어깨·골반 각 20% 이하, 양 손목이 동시에 없는 프레임 20% 이하, 한쪽 손목 50% 이하(정면 탑에서 트레일 손목이 머리 뒤로 가려짐 — 프로 실측 오른손목 결측 24%). (3) 그 뒤 ~ FINISH: 어깨·골반만 20% 이하(피니시 손목 가림 허용 — 프로 실측 왼손목은 피니시 구간에서만 visibility < 0.5). 스윙 검출에 실패했는데 손목 결측이 20%를 넘으면 원인을 `LOW_POSE_QUALITY`로 알린다.
 - **crop / trim(로컬 옵션)**: `--crop x,y,w,h`는 디코딩 후 잘라서 모델에 넣고, 랜드마크는 원본 프레임 정규화 좌표로 되돌린다(실영상 렌더로 확인, 13.4). `--start/--end`는 디코딩 구간만 줄이며 `timeSec`은 원본 영상 시각 그대로다.
@@ -334,7 +334,7 @@ Lambda는 메모리에 비례해 CPU를 받는다(1,769MB ≈ 1 vCPU). MediaPipe
 | TAKEAWAY_END | 157 / 5.23초 | 174 / 5.80초 |
 | TOP | 183 / 6.10초 | 188 / 6.27초 |
 | IMPACT | 195 / 6.50초 | 198 / 6.60초 |
-| FINISH | 219 / 7.30초 | 204 / 6.80초 |
+| FINISH | 219 / 7.30초 (v0.4.1: 218 / 7.27초) | 204 / 6.80초 (v0.4.1: **214 / 7.13초**) |
 | 선택 신뢰도 | 0.99 (컷 앞 불완전 스윙 0.74는 시작 미포착으로 탈락) | 1.00 (왜글·어드레스 구간 후보는 모두 "top too low") |
 
 - 프로 IMPACT는 프레임을 직접 보고 확인했다: 6.33초는 손이 아직 골반 높이(다운스윙), 6.43~6.47초에 손이 몸 중앙 최저점, 6.53초는 임팩트 직후. 자동값 6.50초는 시각 판단보다 1~2프레임 늦다(30fps 한계 안). 오케스트레이터 그래프 판독값 "≈6.3초"는 프레임 확인 결과 다운스윙 중간이다.
@@ -365,6 +365,23 @@ Lambda는 메모리에 비례해 CPU를 받는다(1,769MB ≈ 1 vCPU). MediaPipe
 - 프로 영상은 모니터를 휴대폰으로 찍은 것이라 원근 왜곡이 있고 원본 촬영 각도도 사용자와 다르다. 척추 측면 기울기의 일정한 차이 일부가 여기서 올 수 있다.
 - 표본이 영상 2개뿐이라 휴리스틱 상수(0.25·0.5 비율, 컷 임계 6·3배, 점수 가중치)가 과적합일 수 있다. 다운더라인 실영상은 아직 없다.
 
+### 13.7 계약 0.4.0 구현 (v0.4.1, 2026-12-28)
+
+**구조**: `request.py`(요청 0.3.x 검증) → `handler.py`(메시지 1건 = Lambda 1회, `Storage` 추상화: `LocalStorage`·`S3Storage`) → `pipeline.analyze`(영상 또는 pose.json [+ baseline]) → `report.py`(결과 조립) ← `rules.py`(카탈로그 기반 측정·판정·점수) · `baseline.py`(DTW 비교) · `catalog.py`(카탈로그 로더). 프로 비교 `compare.py`·`build-reference`·`compare` 명령은 제거했다(DTW·정렬·오버레이 코드는 `baseline.py`로 이동).
+
+- **카탈로그는 런타임에 읽는다**: 지표 목록·뷰·시점·구간·단위·범위·신뢰도·근거·피드백·판정 문구·구간 정의·점수 상수 모두 JSON에서. 코드가 아는 것은 "시점 정의대로 시계열에서 값을 읽는 방법"(`AT_EVENT`/`CHANGE`/`INTERVAL`)과 부호를 뒤집는 지표 2개(`SHOULDER_TILT_ADDRESS` = −`SHOULDER_TILT`, `TRAIL_KNEE_EXTENSION_TOP` = ADDRESS − TOP)뿐이다. 카탈로그에 구현 없는 지표가 있으면 오류(테스트가 모든 지표를 확인). 경로: `--rules` → `GOLFSWING_RULES_CATALOG` → `GOLFSWING_CONTRACTS_DIR/rules/` → 레포 `contracts/rules/`.
+- **새 시계열**: `HEAD_LIFT`(코 y, 위 +, 두 뷰 HIGH), `PELVIS_STANCE_POSITION`(트레일 발목 0 ~ 리드 발목 1, FACE_ON MEDIUM). DTL 지표(`SPINE_FORWARD_BEND_ADDRESS`, `TRAIL_KNEE_EXTENSION_TOP`, `PELVIS_THRUST_IMPACT`, `FORWARD_BEND_CHANGE_IMPACT`)는 기존 시계열로 측정. 2.3 visibility 규칙용으로 시계열별 필요 관절(`features.series_joints`)을 둔다: 이벤트(±1)·기준 이벤트(±1) 프레임 중 하나라도 visibility < 0.5면 한 단계 낮춤.
+- **값 반올림**: 0.5 올림(`round_half_up`). **결과는 저장되는 pose.json(좌표 소수 4자리, 시각 소수 3자리)으로 계산**한다 → 같은 pose.json으로 같은 결과가 재현되고 baseline 비교의 이전 값이 그 분석의 결과와 같다. 그래서 템포는 `frames.timeSec`(3자리)로 계산해 사용자 영상에서 3.11이 된다(계약 예시는 프레임/fps로 계산한 3.10. 판정·점수 같음).
+- **측정 불가 check의 피드백**: 카탈로그에 지표별 "측정 불가" 문구가 없어 `scoring.phaseUnavailableReasons.UNAVAILABLE`를 쓴다(ai-requests.md 9절 요청).
+- **checkOverlays**: 변위 지표(골반·머리 좌우/상하/볼 쪽) = 기준 이벤트 위치 기준선 + 측정점, `FINISH_BALANCE` = 두 발목 선 + 골반점, 기울기 지표 = 수직/수평 기준선 + 측정선.
+- **baseline**: 읽기 실패 `BASELINE_NOT_FOUND`, JSON·스키마·major·analysisId 불일치 `BASELINE_INVALID`, 촬영 각도 다름 `BASELINE_VIEW_MISMATCH`(비교 생략), 클럽·모델 다름은 비교 후 경고. baseline 판정은 baseline 자신의 손잡이·클럽으로 같은 규칙을 적용.
+- **핸들러**: 출력 위치(`analysisId`·`output.bucket`·`output.prefix`)를 믿을 수 없으면 아무것도 쓰지 않고 예외. 일시 오류는 예외(재시도), `ApproximateReceiveCount ≥ MAX_RECEIVE_COUNT`면 `INTERNAL_ERROR`(retryable) error.json을 쓴 뒤 예외. 단계 경계에서 남은 시간 < 10초면 `PROCESSING_TIMEOUT`.
+- **의존성**: `pip install --no-deps mediapipe==1.2.3` 환경에서 `mediapipe.tasks.python.core.base_options`가 `certifi`를 import한다 → requirements.txt에 `certifi` 추가, `flatbuffers~=25.9`(mediapipe 요구)로 고정. CI에 MediaPipe import 스모크 단계 추가.
+
+**FINISH 수정(12절 5)**: 사용자 영상 손 높이(몸통 길이, 골반 기준): 임팩트 6.60초 −0.43 → 6.80초 **2.03(팔로스루 중 머리 위 통과, 속도 12)** → 7.00초 1.28 → 7.13초부터 약 1.0에서 정지(속도 < 1.8). 0.2.x 규칙은 6.80초의 정점을 잡았다. 새 규칙은 "손이 높은 첫 구간 안에서 손 속도 < 피크 15%가 0.2초 유지"되는 시작 = 7.13초(프레임 214). 원본 프레임으로 확인: 6.80초는 몸통이 아직 돌아가는 중, 7.13초는 몸이 타깃을 향하고 트레일 발꿈치가 들린 피니시 자세. `FINISH_BALANCE` 0.87 → **1.04**(GOOD, 점수 100 그대로). 연속 드릴은 다음 백스윙 탑도 "높고 느림"이라 첫 high 구간으로 탐색을 제한했다. 프로 화면 녹화 FINISH 7.30 → 7.27초.
+
+**실영상 결과**(사용자 정면 아이언, `pose_landmarker_full`, 처리 약 9초): ADDRESS 5.23 · TAKEAWAY_END 5.80 · TOP 6.27 · IMPACT 6.60 · FINISH 7.13초. 종합 **89**(계약 예시와 같음), 구간 어드레스 100 · 백스윙 탑 95 · 임팩트 70 · 피니시 100 · 스윙 전체 100 · 테이크어웨이·다운스윙 `NOT_MEASURED`. 감점: 임팩트 상체 기울기 2.6° → 39점(−61, 구간 몫 30.5), 탑 골반 스웨이 −0.073 → 82점(−18, 몫 5.5). 예시와 다른 값은 템포 3.11(예시 3.1)과 피니시 골반 위치 1.04(예시 0.87)뿐이고 둘 다 GOOD이라 점수는 같다. 자기 자신 pose.json을 baseline으로 넣으면 유사도 100, 모든 차이 0.
+
 ## 변경 이력
 
 | 버전 | 날짜 | 내용 |
@@ -374,3 +391,4 @@ Lambda는 메모리에 비례해 CPU를 받는다(1,769MB ≈ 1 vCPU). MediaPipe
 | 0.3 | 2026-12-24 | 결정 004 반영: 프로 기준 시퀀스 필수 조건 제거, 입력 `reference` → 선택 `baseline{analysisId,bucket,key}`(이전 분석의 `pose.json`), 규칙 평가 단계(6.1, `contracts/rules/swing-metrics.md`) 추가, DTW·차이 계산은 baseline이 있을 때만(7·8절), baseline 문제는 실패가 아닌 경고 `BASELINE_*`(1.1), `pose.json` 성공 시 필수·저장 순서 pose → detail → result(9절), 시계열 `HEAD_LIFT`·`PELVIS_STANCE_POSITION` 추가, 하이라이트 제거·유사도 점수 이름 변경, 열린 문제 5~7 추가 |
 | 0.3.1 | 2026-12-24 | **정합성 조정**(오케스트레이터): 규칙 원본을 기계용 `swing-metrics.catalog.json`으로(6.1), `checks[].metricId` 결과 안 유일 명시, baseline 두 층 동작(백엔드 422 사전 검증 + Lambda `BASELINE_*` 경고)과 백엔드의 0.3.0 이상 결과만 baseline 허용을 1.2에 명시, `handedness` 누락 시 `INVALID_REQUEST`가 아닌 RIGHT 가정(0절·1.1 표현 정리) |
 | 0.4 | 2026-12-28 | 결정 005 반영: 점수 계산 단계(6.2) 추가 — 규칙 점수·감점·가중치, 구간 점수 7개(측정 불가 사유 코드), 종합 점수(재정규화, null 조건), 상위 개선 포인트 감점순. 규칙 평가(6.1)에 `value` 정밀도 반올림 후 판정, `verdictLabel`·`phaseId` 추가. 흐름도 (8'). 결과 스키마 0.4.0·규칙 0.2.0 기준. 열린 문제 8·9 추가 |
+| 0.4.1 | 2026-12-28 | 0.4.0 구현(13.7): 카탈로그 런타임 로딩·규칙 평가·점수·baseline 비교·요청 0.3.x 핸들러, FINISH를 "손이 높고 느려진 피니시 자세"로 수정(5절 표·12절 5), 의존성 `certifi`·`flatbuffers~=25.9` |

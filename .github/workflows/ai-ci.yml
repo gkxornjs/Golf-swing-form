@@ -34,5 +34,15 @@ jobs:
         run: |
           pip install --no-deps mediapipe==1.2.3
           pip install -r requirements-dev.txt
+      # --no-deps drops mediapipe's own requirements; make sure the Tasks API still imports
+      # (it needs cv2, matplotlib, flatbuffers, certifi from requirements.txt)
+      - name: MediaPipe import smoke test
+        run: python -c "from mediapipe.tasks.python import vision; from mediapipe.tasks.python.core import base_options; print('mediapipe ok')"
       # Real-video tests need the MediaPipe model (GOLFSWING_POSE_MODEL) and are skipped here.
       - run: pytest -q
+      # model-free end-to-end CLI: synthetic poses -> rule diagnosis (+ baseline) -> render
+      - name: CLI smoke test
+        run: |
+          python -m golfswing synth -o /tmp/synth
+          python -m golfswing analyze --pose /tmp/synth/user_pose.json --baseline /tmp/synth/baseline_pose.json -o /tmp/synth/out
+          python -m golfswing render --result-dir /tmp/synth/out -o /tmp/synth/render --no-video

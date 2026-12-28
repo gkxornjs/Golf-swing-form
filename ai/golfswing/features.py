@@ -1,4 +1,4 @@
-"""Per-frame swing metrics (pipeline.md section 6).
+"""Per-frame swing series (pipeline.md section 6).
 
 All angles are 2D projected angles computed in pixel space (aspect-correct),
 in degrees. Displacements are in torso lengths (S). NaN = not measurable.
@@ -12,8 +12,10 @@ import numpy as np
 
 from golfswing import constants as C
 
-# metricId -> (unit, reliability per camera view; missing view = not measurable)
-METRICS: dict[str, tuple[str, dict[str, str]]] = {
+# seriesId -> (unit, confidence per camera view; missing view = not measurable).
+# These are the per-frame curves of pipeline.md section 6 (detail.timeSeries). The
+# judged metrics (metricId) are read from them at events, as defined by the catalog.
+SERIES: dict[str, tuple[str, dict[str, str]]] = {
     "LEAD_ARM_ANGLE": ("DEGREE", {"FACE_ON": "MEDIUM", "DOWN_THE_LINE": "LOW"}),
     "SPINE_SIDE_BEND": ("DEGREE", {"FACE_ON": "MEDIUM"}),
     "SPINE_FORWARD_BEND": ("DEGREE", {"DOWN_THE_LINE": "MEDIUM"}),
@@ -25,11 +27,14 @@ METRICS: dict[str, tuple[str, dict[str, str]]] = {
     "PELVIS_SWAY": ("TORSO_LENGTH", {"FACE_ON": "MEDIUM"}),
     "PELVIS_THRUST": ("TORSO_LENGTH", {"DOWN_THE_LINE": "MEDIUM"}),
     "HEAD_SWAY": ("TORSO_LENGTH", {"FACE_ON": "MEDIUM"}),
+    "HEAD_LIFT": ("TORSO_LENGTH", {"FACE_ON": "HIGH", "DOWN_THE_LINE": "HIGH"}),
+    "PELVIS_STANCE_POSITION": ("RATIO", {"FACE_ON": "MEDIUM"}),
 }
+METRICS = SERIES  # backwards-compatible name
 
 HAND_PATH_RELIABILITY = {"FACE_ON": "MEDIUM", "DOWN_THE_LINE": "MEDIUM"}
 
-METRIC_LABEL_KO = {
+SERIES_LABEL_KO = {
     "LEAD_ARM_ANGLE": "리드 팔 각도",
     "SPINE_SIDE_BEND": "척추 측면 기울기",
     "SPINE_FORWARD_BEND": "척추 전방 숙임",
@@ -41,11 +46,17 @@ METRIC_LABEL_KO = {
     "PELVIS_SWAY": "골반 좌우 이동",
     "PELVIS_THRUST": "골반 전방 이동",
     "HEAD_SWAY": "머리 좌우 이동",
+    "HEAD_LIFT": "머리 상하 이동",
+    "PELVIS_STANCE_POSITION": "골반 위치(트레일 0 ~ 리드 1)",
 }
+METRIC_LABEL_KO = SERIES_LABEL_KO
 
 
-def metrics_for_view(camera_view: str) -> list[str]:
-    return [m for m, (_, rel) in METRICS.items() if camera_view in rel]
+def series_for_view(camera_view: str) -> list[str]:
+    return [m for m, (_, rel) in SERIES.items() if camera_view in rel]
+
+
+metrics_for_view = series_for_view
 
 
 @dataclass(frozen=True)
@@ -64,6 +75,28 @@ def sides(handedness: str) -> Sides:
                      (C.L_HIP, C.R_HIP), (C.L_KNEE, C.R_KNEE), (C.L_ANKLE, C.R_ANKLE))
     return Sides((C.R_SHOULDER, C.L_SHOULDER), (C.R_ELBOW, C.L_ELBOW), (C.R_WRIST, C.L_WRIST),
                  (C.R_HIP, C.L_HIP), (C.R_KNEE, C.L_KNEE), (C.R_ANKLE, C.L_ANKLE))
+
+
+def series_joints(series_id: str, handedness: str) -> list[int]:
+    """Joints a series value depends on (for the visibility confidence rule, swing-metrics.md 2.3)."""
+    s = sides(handedness)
+    pelvis = [C.L_HIP, C.R_HIP]
+    shoulders = [C.L_SHOULDER, C.R_SHOULDER]
+    return {
+        "LEAD_ARM_ANGLE": [s.shoulder[0], s.elbow[0], s.wrist[0]],
+        "SPINE_SIDE_BEND": shoulders + pelvis,
+        "SPINE_FORWARD_BEND": shoulders + pelvis,
+        "SHOULDER_TILT": shoulders,
+        "SHOULDER_TURN_EST": shoulders,
+        "HIP_TURN_EST": pelvis,
+        "LEAD_KNEE_FLEX": [s.hip[0], s.knee[0], s.ankle[0]],
+        "TRAIL_KNEE_FLEX": [s.hip[1], s.knee[1], s.ankle[1]],
+        "PELVIS_SWAY": pelvis,
+        "PELVIS_THRUST": pelvis,
+        "HEAD_SWAY": [C.NOSE],
+        "HEAD_LIFT": [C.NOSE],
+        "PELVIS_STANCE_POSITION": pelvis + [C.L_ANKLE, C.R_ANKLE],
+    }[series_id]
 
 
 def interior_angle(a: np.ndarray, b: np.ndarray, c: np.ndarray) -> np.ndarray:
@@ -100,10 +133,10 @@ def target_sign(px_up: np.ndarray, handedness: str, camera_view: str, address: i
     return 1.0 if val >= 0 else -1.0
 
 
-def compute_metrics(image: np.ndarray, width: int, height: int, scale: float,
-                    handedness: str, camera_view: str, address: int,
-                    direction: float | None = None) -> dict[str, np.ndarray]:
-    """Return metricId -> (F,) values for the metrics measurable in ``camera_view``."""
+def compute_series(image: np.ndarray, width: int, height: int, scale: float,
+                   handedness: str, camera_view: str, address: int,
+                   direction: float | None = None) -> dict[str, np.ndarray]:
+    """Return seriesId -> (F,) values for the series measurable in ``camera_view``."""
     px = np.asarray(image, dtype=float) * np.array([width, height], dtype=float)
     P = px.copy()
     P[..., 1] *= -1.0  # y up
@@ -113,7 +146,7 @@ def compute_metrics(image: np.ndarray, width: int, height: int, scale: float,
     shc = (P[:, C.L_SHOULDER] + P[:, C.R_SHOULDER]) / 2
     spine = shc - pelvis
     out: dict[str, np.ndarray] = {}
-    for m in metrics_for_view(camera_view):
+    for m in series_for_view(camera_view):
         if m == "LEAD_ARM_ANGLE":
             v = interior_angle(P[:, s.shoulder[0]], P[:, s.elbow[0]], P[:, s.wrist[0]])
         elif m == "SPINE_SIDE_BEND":
@@ -139,10 +172,22 @@ def compute_metrics(image: np.ndarray, width: int, height: int, scale: float,
         elif m == "HEAD_SWAY":
             nose = P[:, C.NOSE, 0]
             v = (nose - _avg_at(nose, address)) * d / scale
+        elif m == "HEAD_LIFT":  # y up: rising head is +
+            nose_y = P[:, C.NOSE, 1]
+            v = (nose_y - _avg_at(nose_y, address)) / scale
+        elif m == "PELVIS_STANCE_POSITION":
+            # 0 = over the trail ankle, 1 = over the lead ankle (pixel x, view-independent sign)
+            lead_x, trail_x = P[:, s.ankle[0], 0], P[:, s.ankle[1], 0]
+            span = lead_x - trail_x
+            with np.errstate(invalid="ignore", divide="ignore"):
+                v = np.where(np.abs(span) > 1e-6, (pelvis[:, 0] - trail_x) / span, np.nan)
         else:  # pragma: no cover
             continue
         out[m] = np.asarray(v, dtype=float)
     return out
+
+
+compute_metrics = compute_series  # backwards-compatible name
 
 
 def canonical_body(body: np.ndarray, handedness: str, direction: float) -> np.ndarray:

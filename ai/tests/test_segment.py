@@ -102,6 +102,31 @@ def test_finish_not_captured_warning():
     assert "FINISH_NOT_CAPTURED" in seg.warnings
 
 
+def test_finish_is_the_held_finish_pose_not_the_follow_through_peak():
+    """Hands swing up past the finish height, come back a little and are held (real user clip):
+    FINISH = start of the held, hands-high pose (pipeline.md 12-5)."""
+    sw = make_swing(swings=[SwingSpec(finish_deg=200, follow_sec=0.35)], post_sec=0.0, noise=0.0)
+    # append: hands drop back from 200 deg to 150 deg in 0.25 s, then hold 0.8 s
+    import numpy as np
+
+    extra = list(200 - 50 * (1 - (1 - np.linspace(0, 1, 8)[1:]) ** 2)) + [150.0] * 24
+    sw2 = make_swing(swings=[SwingSpec(finish_deg=200, follow_sec=0.35)], post_sec=0.0, noise=0.0,
+                     extra_theta=extra)
+    seg = S.detect_swing(body_of(sw2), sw2.times, sw2.visibility)
+    peak = sw.events["FINISH"]
+    assert seg.events["FINISH"] >= peak + 5        # not the overhead peak
+    assert seg.events["FINISH"] <= peak + 10       # but the start of the hold (~peak + 7)
+    assert "FINISH_NOT_CAPTURED" not in seg.warnings
+
+
+def test_finish_falls_back_to_follow_through_for_continuous_drills():
+    sw = make_swing(swings=[SwingSpec(top_deg=-150), SwingSpec(top_deg=-100)], continuous=True,
+                    noise=0.001, select=0)
+    seg = S.detect_swing(body_of(sw), sw.times, sw.visibility)
+    nxt = sw.all_swings[1]["ADDRESS"]
+    assert sw.events["IMPACT"] < seg.events["FINISH"] < nxt
+
+
 def test_report_is_json_friendly():
     import json
 

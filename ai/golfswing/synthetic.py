@@ -122,6 +122,7 @@ def make_swing(
     swings: list[SwingSpec] | None = None,
     pre_sec: float = 1.0,
     post_sec: float = 0.8,
+    extra_theta: list[float] | None = None,
     waggle_sec: float = 0.0,
     continuous: bool = False,
     select: int | None = None,
@@ -144,6 +145,7 @@ def make_swing(
       ``events`` (default: the one with the largest |top_deg|).
     gaps: (joint, start_frame, length) visibility dropouts.
     undetected: (start_frame, length) frames with no person.
+    extra_theta: hand angles (deg) appended after the last swing, before the final hold.
     """
     rng = np.random.default_rng(seed)
     swings = swings or [SwingSpec()]
@@ -177,6 +179,7 @@ def make_swing(
         takeaway = addr + int(np.argmax(np.abs(th[addr:top + 1]) >= 0.4 * abs(sp.top_deg)))
         truth.append({"ADDRESS": addr, "TAKEAWAY_END": takeaway, "TOP": top,
                       "IMPACT": impact, "FINISH": finish})
+    tl.theta += list(extra_theta or [])  # free-form motion after the last swing
     tl.hold(tl.theta[-1], post_sec)
     theta = np.asarray(tl.theta, dtype=float)
     F = len(theta)

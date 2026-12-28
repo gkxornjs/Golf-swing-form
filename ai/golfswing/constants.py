@@ -73,7 +73,7 @@ BACKSWING_SEC_RANGE = (0.4, 2.0)
 DOWNSWING_SEC_RANGE = (0.15, 0.6)
 
 DTW_BAND = 0.2
-# overallScore = 100 * exp(-max(0, d - SCORE_D_FLOOR) / SCORE_D0), d = mean aligned upper-body
+# baselineComparison.similarityScore = 100 * exp(-max(0, d - SCORE_D_FLOOR) / SCORE_D0), d = mean aligned upper-body
 # distance (torso lengths). Phase-2 measurements (2 real clips, pipeline.md 13):
 #   pro swing 1 vs swing 2 (same golfer, same camera)  d = 0.62 (0.45-0.55 w/o truncated takeaway)
 #   user vs pro                                        d = 0.69
@@ -83,4 +83,3 @@ DTW_BAND = 0.2
 SCORE_D_FLOOR = 0.4
 SCORE_D0 = 0.5
 
-HIGHLIGHT_THRESHOLD = {"DEGREE": 15.0, "TORSO_LENGTH": 0.15}
