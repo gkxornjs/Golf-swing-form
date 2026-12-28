@@ -75,6 +75,12 @@ tasks.named('test') {
     systemProperty 'contracts.dir', contractsDir.absolutePath
     inputs.dir(contractsDir).withPropertyName('contracts').withPathSensitivity(PathSensitivity.RELATIVE)
     maxHeapSize = '768m'
+    testLogging {
+        events 'failed'
+        exceptionFormat 'full'
+        showCauses true
+        showStackTraces true
+    }
 }
 
 tasks.named('bootRun') {
