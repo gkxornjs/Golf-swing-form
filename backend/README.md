@@ -11,7 +11,7 @@ Spring Boot API 서버. 담당: 백엔드 에이전트 ([docs/agents/backend.md]
 | 런타임 | Java 21, Spring Boot 3.5.x (web, validation, data-jpa, actuator만) |
 | DB | PostgreSQL 16+, Flyway(`V1__init.sql`), JPA `ddl-auto=validate` |
 | AWS | SDK v2: S3(presign·HeadObject·GetObject), SQS. HTTP 클라이언트는 `url-connection-client` 하나만(Apache·Netty 제외 — 1GB EC2) |
-| 테스트 | JUnit 5, MockMvc, zonky embedded PostgreSQL 16(Docker 불필요), swagger-request-validator(OpenAPI 응답 검증), networknt json-schema-validator(메시지 스키마 검증) |
+| 테스트 | JUnit 5, MockMvc, zonky embedded PostgreSQL 16(Docker 불필요), networknt json-schema-validator(openapi.yaml 스키마를 JSON Schema 2020-12로 변환해 응답 검증 + 메시지 스키마 검증) |
 
 ## 구조
 

@@ -3,6 +3,7 @@ package com.golfswing.analysis;
 import static com.golfswing.support.Contracts.assertMatchesOpenApi;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.when;
 
 import java.util.UUID;
@@ -35,7 +36,8 @@ class QueuePublishFailureTest extends IntegrationTestSupport {
         assertThat(job(failed).getFailureCode()).isEqualTo("QUEUE_PUBLISH_FAILED");
         assertThat(job(failed).getFailureRetryable()).isTrue();
 
-        when(failingPublisher.publish(anyString())).thenReturn("msg-1");
+        // doReturn: when(mock.publish(..)) would invoke the stub above and throw while re-stubbing
+        doReturn("msg-1").when(failingPublisher).publish(anyString());
         MvcResult retry = requestAnalysis(video.videoId(), body);
         assertThat(retry.getResponse().getStatus()).isEqualTo(202);
         assertThat(json(retry).get("analysisId").asText()).isNotEqualTo(failed.toString());
