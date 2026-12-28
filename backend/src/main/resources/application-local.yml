@@ -1,0 +1,26 @@
+# Local development without AWS (see backend/README.md).
+spring:
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/golf}
+    username: ${DB_USERNAME:golf}
+    password: ${DB_PASSWORD:golf}
+
+app:
+  # Local-only default key. The frontend sends it as X-API-Key.
+  api-key: ${APP_API_KEY:local-dev-key}
+  # Empty = X-Origin-Verify check off (openapi.yaml)
+  origin-verify-secret: ${APP_ORIGIN_VERIFY_SECRET:}
+  s3:
+    bucket: ${APP_S3_BUCKET:golf-media-local}
+  cors-allowed-origins: ${APP_CORS_ALLOWED_ORIGINS:http://localhost:5173}
+  infra-mode: local
+  local:
+    storage-dir: ${APP_LOCAL_STORAGE_DIR:./build/local-s3}
+    public-base-url: ${APP_LOCAL_PUBLIC_BASE_URL:http://localhost:8080}
+    # COMPLETED | FAILED | NONE: what the fake Lambda does after each analysis request
+    auto-result: ${APP_LOCAL_AUTO_RESULT:COMPLETED}
+    auto-result-delay: ${APP_LOCAL_AUTO_RESULT_DELAY:PT5S}
+
+logging:
+  level:
+    com.golfswing: DEBUG

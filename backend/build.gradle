@@ -1,0 +1,87 @@
+plugins {
+    id 'java'
+    id 'org.springframework.boot' version '3.5.7'
+    id 'io.spring.dependency-management' version '1.1.7'
+}
+
+group = 'com.golfswing'
+version = '0.4.0'
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_21
+    targetCompatibility = JavaVersion.VERSION_21
+}
+
+repositories {
+    mavenCentral()
+}
+
+// Contracts live outside this project (../contracts). They are copied into the jar at build time;
+// no copy is kept under backend/ (single source of truth).
+def contractsDir = file("${rootDir}/../contracts")
+
+dependencyManagement {
+    imports {
+        mavenBom 'software.amazon.awssdk:bom:2.31.0'
+        mavenBom 'io.zonky.test.postgres:embedded-postgres-binaries-bom:16.2.0'
+    }
+}
+
+dependencies {
+    implementation 'org.springframework.boot:spring-boot-starter-web'
+    implementation 'org.springframework.boot:spring-boot-starter-validation'
+    implementation 'org.springframework.boot:spring-boot-starter-data-jpa'
+    implementation 'org.springframework.boot:spring-boot-starter-actuator'
+    implementation 'org.flywaydb:flyway-core'
+    implementation 'org.flywaydb:flyway-database-postgresql'
+    runtimeOnly 'org.postgresql:postgresql'
+
+    // AWS SDK v2: S3 (presign, HeadObject, GetObject) and SQS. One lightweight HTTP client only (1GB EC2).
+    implementation('software.amazon.awssdk:s3') {
+        exclude group: 'software.amazon.awssdk', module: 'apache-client'
+        exclude group: 'software.amazon.awssdk', module: 'netty-nio-client'
+    }
+    implementation('software.amazon.awssdk:sqs') {
+        exclude group: 'software.amazon.awssdk', module: 'apache-client'
+        exclude group: 'software.amazon.awssdk', module: 'netty-nio-client'
+    }
+    implementation 'software.amazon.awssdk:url-connection-client'
+
+    testImplementation 'org.springframework.boot:spring-boot-starter-test'
+    // PostgreSQL without Docker (real PG 16 binaries, NULLS NOT DISTINCT / jsonb_path_* need PG 15+)
+    testImplementation 'io.zonky.test:embedded-database-spring-test:2.6.0'
+    testImplementation 'io.zonky.test:embedded-postgres:2.1.0'
+    // Contract tests: OpenAPI response validation and JSON Schema (draft 2020-12) validation
+    testImplementation 'com.atlassian.oai:swagger-request-validator-core:2.40.0'
+    testImplementation 'com.networknt:json-schema-validator:1.5.1'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+tasks.named('processResources') {
+    // GET /metrics serves this file as-is (openapi.yaml: classpath:rules/swing-metrics.catalog.json)
+    from("${contractsDir}/rules/swing-metrics.catalog.json") {
+        into 'rules'
+    }
+    // Templates for the local result simulator (local profile only)
+    from("${contractsDir}/messages") {
+        include 'analysis-result.example.json', 'analysis-error.example.json'
+        into 'contracts/messages'
+    }
+}
+
+tasks.named('test') {
+    useJUnitPlatform()
+    // Tests read contracts (openapi.yaml, message schemas, examples) from ../contracts
+    systemProperty 'contracts.dir', contractsDir.absolutePath
+    inputs.dir(contractsDir).withPropertyName('contracts').withPathSensitivity(PathSensitivity.RELATIVE)
+    maxHeapSize = '768m'
+}
+
+tasks.named('bootRun') {
+    // Same heap limits as EC2 (architecture.md 7.1 JAVA_TOOL_OPTIONS) to catch memory issues early
+    jvmArgs = ['-Xms256m', '-Xmx384m', '-XX:+UseSerialGC', '-XX:MaxMetaspaceSize=128m']
+}
+
+tasks.named('jar') {
+    enabled = false
+}
