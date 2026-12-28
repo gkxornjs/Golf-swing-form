@@ -4,8 +4,8 @@
 
 | 파일 | 내용 | 소유 | 사용하는 영역 | 버전 | 상태 |
 |---|---|---|---|---|---|
-| `api/openapi.yaml` | REST API 명세 | 백엔드 | 프론트 | 0.3.1 | draft |
-| `db/erd.md` | DB 스키마, 결과 반영·스위퍼·추이 조회 규칙 | 백엔드 | (참고: AI·클라우드) | 0.3.1 | draft |
+| `api/openapi.yaml` | REST API 명세 | 백엔드 | 프론트 | 0.4.0 | draft |
+| `db/erd.md` | DB 스키마, 결과 반영·스위퍼·추이 조회 규칙 | 백엔드 | (참고: AI·클라우드) | 0.4.0 | draft |
 | `messages/analysis-request.schema.json` | SQS 분석 요청 메시지(선택 `baseline`) | 백엔드 | AI | 0.3.1 | draft |
 | `messages/analysis-result.schema.json` (+ `analysis-result.example.json`) | 성공 결과 `result.json` / `detail.json`(규칙 기반 진단 `checks[]`·규칙 점수, `summary` 종합·구간별 점수·한글 판정 문구, 선택 `baselineComparison`) | AI | 백엔드, 프론트 | 0.4.0 | draft |
 | `messages/analysis-error.schema.json` (+ `analysis-error.example.json`) | 처리된 실패 결과 `error.json`(에러 코드 11개) | AI | 백엔드, (프론트: API 경유) | 0.3.0 | draft |

@@ -1,11 +1,67 @@
-# 백엔드 → 다른 영역 요청 (1단계, 0.3.0 갱신)
+# 백엔드 → 다른 영역 요청 (1단계, 0.4.0 갱신)
 
-- 작성: 백엔드 에이전트 / 갱신일: 2026-12-24
-- 기준 결정: [`docs/decisions/003-phase1-pm-decisions.md`](../../decisions/003-phase1-pm-decisions.md), [`docs/decisions/004-rule-based-diagnosis.md`](../../decisions/004-rule-based-diagnosis.md)
-- 근거 계약(모두 draft **0.3.0**): `contracts/api/openapi.yaml`, `contracts/db/erd.md`, `contracts/messages/analysis-request.schema.json`
+- 작성: 백엔드 에이전트 / 갱신일: 2026-12-28
+- 기준 결정: [`docs/decisions/003-phase1-pm-decisions.md`](../../decisions/003-phase1-pm-decisions.md), [`docs/decisions/004-rule-based-diagnosis.md`](../../decisions/004-rule-based-diagnosis.md), [`docs/decisions/005-display-and-scoring.md`](../../decisions/005-display-and-scoring.md)
+- 근거 계약(draft): `contracts/api/openapi.yaml` **0.4.0**, `contracts/db/erd.md` **0.4.0**, `contracts/messages/analysis-request.schema.json` 0.3.1(변경 없음)
 - 표시: **[필수]**(답이 없으면 백엔드 구현이 막힘) / **[확인]**(가정했으니 맞는지 확인) / **[제안]**
 
-**최신 요청은 바로 아래 "004 전환" 절이다.** 1~3절과 "0.2.1 정합성 조정"은 0.2.x(프로 비교 전제) 시점의 기록이며, 004 전환 절과 충돌하면 004 전환 절이 우선한다.
+**최신은 바로 아래 "005 반영" 절이다.** 그다음 "004 전환" 절, 1~3절과 "0.2.1 정합성 조정"은 이전 시점의 기록이며, 충돌하면 위쪽(최신) 절이 우선한다.
+
+---
+
+## 005 반영 (0.4.0, 2026-12-28)
+
+AI 계약 결과 0.4.0·규칙(카탈로그) 0.2.0과 AI 요청 [`ai-requests.md` 7.1](ai-requests.md)(BE-005-1~7)을 반영했다.
+
+### 백엔드 계약 변경 요약
+
+| 계약 | 변경 |
+|---|---|
+| `openapi.yaml` 0.4.0 | 결과 사본을 AI 0.4.0과 필드·required·enum까지 일치: `DiagnosisCheck`(+`phaseId`·`verdictLabel`·`score`·`deduction`·`weight`), `DiagnosisSummary`(필수 6개, `overallScore` 정수 nullable), 새 `PhaseScore`·`PhaseDeduction`·`PhaseId`·`VerdictLabel`·`PhaseUnavailableReason`·`OverallUnavailableReason`, `TopImprovement`(+`phaseId`·`verdictLabel`·`score`·`deduction`). 카탈로그 사본: `MetricCatalog` 필수 +`verdictLabels`·`phases`·`scoring`(새 `VerdictLabels`·`MetricPhase`·`MetricScoring`), `MetricDefinition.phaseId`. 상단에 "결과 스키마 버전과 배포 순서"·"점수 비교 범위" 절. 목록 `summary` → 목록 전용 `AnalysisListSummary`, 항목에 `resultSchemaVersion`·`rulesVersion`·`rulesLine`. 목록·추이에 `rulesLine` 쿼리, 결과 조회·추이 항목에 `rulesLine`. `DiagnosisSummaryOrNull` 삭제. 예시는 AI 0.4.0 예시·카탈로그 0.2.0 값 |
+| `erd.md` 0.4.0 | 결과 반영 지원 범위 `0.4.x` + 전환기 `0.3.x`, 배포 순서. `analysis_result.rules_version`(NOT NULL) 추가, 설계 결정 8(점수 비교 범위·목록 쿼리). `overall_score`는 재도입 안 함(근거·재도입 시 규칙 명시). 추이 쿼리에 `rulesLine` 필터 |
+| `analysis-request.schema.json` | 변경 없음(0.3.1). 요청 메시지는 005의 영향을 받지 않는다 |
+
+### AI 요청(BE-005) 처리 결과
+
+| # | 처리 | 내용 |
+|---|---|---|
+| BE-005-1 | 반영 | 위 결과 사본. 교차 점검 `[openapi↔ai]` DiagnosisCheck·DiagnosisSummary·PhaseScore·PhaseDeduction·TopImprovement 필드·required·enum 일치, AI 0.4.0 예시가 `DiagnosisResult`에 통과. 결과 조회 예시 = AI 예시(체크 9개 중 3개) |
+| BE-005-2 | 반영 | `MetricCatalog`·`MetricDefinition`·`MetricPhase`·`MetricScoring`·`VerdictLabels` = 카탈로그 스키마 0.2.0 required. `catalog.json` 0.2.0이 `MetricCatalog`에 통과. `GET /metrics`는 파일 그대로 응답(변경 없음) |
+| BE-005-3 | 반영 + 보완 | 지원 범위 `0.4.x`. **보완**: 전환기 동안 `0.3.x`도 계속 받는다 — 백엔드를 먼저 배포한 뒤 Lambda 0.4가 나가기 전까지, 그리고 큐에 남은 0.3 요청의 재시도(최악 90분) 결과가 `RESULT_INVALID`가 되지 않게 하기 위해서다. Lambda 0.4 배포 후 큐가 비면 다음 백엔드 버전에서 뺀다. 배포 순서 "백엔드 → Lambda"를 openapi 상단·erd 결과 반영 5에 명시 |
+| BE-005-4 | 반영(방식 변경) | `overall_score` 컬럼은 0.3.0에서 이미 삭제했고, 점수 정렬·필터 API가 없어 다시 두지 않는다. 대신 `rules_version` 컬럼 + API `rulesLine`(major.minor) 필터·표시로 비교 범위를 나눈다. 목록 요약은 `scoreScheme`을 붙여 규칙 0.1.x(`LEGACY_PASS_RATE`)의 점수를 **내보내지 않는다**(`overallScore: null`, `phaseScores: []`). 점수 정렬 API 없음. 재도입 시 규칙은 erd 설계 결정 3에 적었다 |
+| BE-005-5 | 반영 | 결과 조회는 `summary` 전체(구간 점수·감점 포함) 그대로. 목록은 전용 `AnalysisListSummary` = 종합 점수·사유·`verdictCounts`·구간 점수 요약(`phaseId`·`label`·`score`·`unavailableReason`)만. `checks`·`deductions`·`topImprovements` 제외 → AI 예시 기준 약 0.8KB(전체 `summary` 약 4KB) |
+| BE-005-6 | 반영 | 추이 응답은 그대로 `check` 전달(새 필드 포함). 항목에 `rulesLine`, `rulesLine` 쿼리 추가. 명세에 "`check.score` 추이는 같은 `rulesLine`끼리만, `check.value`는 구분 표시" 명시 |
+| BE-005-7 | 확인 | baseline 검증 "결과 `schemaVersion` 0.3.0 이상" 유지(0.4.x 포함). 문구에 0.4.x 포함을 덧붙임 |
+
+### 판단 기록
+- **목록에서 이전 방식 점수를 숨김(`null`)으로 택한 이유**: "이전 방식" 라벨만 붙이고 값을 내보내면 화면이 실수로 같은 축에 그릴 수 있다. 값이 필요하면 결과 조회 API의 원문(`result.summary.overallScore`)에 남아 있다.
+- **`rules_version`을 컬럼으로 둔 이유**: 진단 값이 아니라 결과 메타데이터(`result_schema_version`과 같은 성격)이고 필터 조건이 되었다. AI 결과 0.3·0.4 모두 `pipeline.rulesVersion`이 필수라 구조 변화에 묶이지 않는다.
+- **점수 계산은 백엔드가 하지 않는다**: 목록 요약도 AI가 계산한 값을 골라 담기만 한다. 0.1.x 결과를 0.2.0 공식으로 다시 계산하는 것은 1차 범위 밖(AI 의견과 같음).
+
+### 5.1 AI 영역
+
+| # | 우선 | 요청 | 이유 |
+|---|---|---|---|
+| 005-A1 | [확인] | 결과 0.4.x 동안 `pipeline.rulesVersion`이 필수이고 `x.y.z` 형식이며 카탈로그 `catalogVersion`과 같은 줄을 유지하는가. 규칙 major.minor를 올릴 때(0.3 등) 점수 공식이 바뀌는지 변경 이력에 적어 달라 | 백엔드가 `rules_version`(NOT NULL)에 저장하고 `scoreScheme` 매핑을 rulesLine으로 정한다. 새 rulesLine은 백엔드 매핑 추가가 필요 |
+| 005-A2 | [확인] | Lambda 0.4 배포 전까지 0.3.x 결과를 내는 Lambda가 계속 동작해도 되는가(백엔드는 두 버전을 모두 받음) | 배포 순서 BE-005-3 |
+| 005-A3 | [제안] | `summary.phaseScores`의 `phaseId`·`label`·`score`·`unavailableReason`은 목록 API가 골라 쓰는 필드다. 이름·의미를 바꿀 때는 목록 영향도 함께 적어 달라 | 목록 전용 투영(BE-005-5) |
+
+### 5.2 클라우드 영역
+
+| # | 우선 | 요청 | 이유 |
+|---|---|---|---|
+| 005-C1 | [확인] | 배포 순서 "백엔드(0.4.x 수용) → Lambda 0.4"를 배포 절차(4단계 배포 스크립트·체크리스트)에 넣어 달라. 리소스·권한 변경은 없다 | 반대 순서면 결과가 `RESULT_INVALID` |
+
+### 5.3 프론트 영역 (오케스트레이터 경유)
+
+- 결과 화면: `result.summary.overallScore`(null이면 `overallUnavailableMessage`) → `phaseScores[]` 카드 7개 → 카드 안 `deductions[]` → `checks[]`. 판정 배지 문구는 `verdictLabel`(하드코딩 금지). AI 7.3 전달 사항과 같다.
+- 결과 `resultSchemaVersion`이 0.3.x면 구간 카드가 없고 점수는 이전 방식이다 → 구간 카드 생략, 점수 숨김 또는 "이전 방식".
+- 목록: `summary`는 목록 전용(`AnalysisListSummary`) — `topImprovements`가 빠졌다(0.3.x 목록에는 있었음). 첫 화면 개선 포인트는 결과 조회 API에서. `summary.scoreScheme`이 `PHASE_WEIGHTED`가 아니면 점수 자리에 "이전 방식"을 보여 준다.
+- 점수 비교·추이: 항목의 `rulesLine`이 다르면 같은 축에 그리지 않는다. 점수 추이는 `GET /metrics/{metricId}/history?rulesLine=0.2&cameraView=...`처럼 거른다. 목록에서 점수끼리 비교하는 화면이 있으면 `GET /analyses?rulesLine=...`.
+
+### 5.4 PM·오케스트레이터에 요청
+- `contracts/README.md` 표: `api/openapi.yaml`·`db/erd.md` 버전을 **0.4.0**으로(`analysis-request.schema.json`은 0.3.1 그대로). README는 공용 색인이라 백엔드가 고치지 않았다(교차 점검 `[readme]` 2건이 이 갱신을 기다림).
+- 전환기 `0.3.x` 수용을 언제 뺄지(Lambda 0.4 배포 확인 후 다음 백엔드 PR)는 구현 단계에서 PR로 올린다.
 
 ---
 
