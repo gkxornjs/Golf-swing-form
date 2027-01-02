@@ -1,0 +1,8 @@
+# EC2 (jar + systemd). All values come from /etc/golf/backend.env (SSM); ProdStartupGuard checks them.
+app:
+  infra-mode: aws
+
+logging:
+  level:
+    root: INFO
+    com.golfswing: INFO

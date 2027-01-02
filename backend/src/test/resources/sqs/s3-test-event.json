@@ -1,0 +1,1 @@
+{"Service":"Amazon S3","Event":"s3:TestEvent","Time":"2026-12-21T09:00:00.000Z","Bucket":"golf-media-test","RequestId":"0000000000000000","HostId":"test"}
